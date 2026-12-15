@@ -1,18 +1,14 @@
 /target
 
-# Secrets et config locale
 .env
 *.env
 
-# OS / éditeurs
 .DS_Store
 .idea/
 .vscode/
 
-# Base SQLite locale
 *.db
 *.sqlite
 *.sqlite3
 
-# Index CodeGraph
 .codegraph/
