@@ -3,10 +3,10 @@ mod callback;
 use std::time::{Duration, SystemTime};
 
 use application::{AuthError, Authenticator, Token};
-use oauth2::basic::BasicClient;
+use oauth2::basic::{BasicClient, BasicTokenResponse};
 use oauth2::{
-    AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, Scope, TokenResponse, TokenUrl,
-    reqwest,
+    AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, RefreshToken, Scope,
+    TokenResponse, TokenUrl, reqwest,
 };
 use tokio::net::TcpListener;
 
@@ -28,6 +28,14 @@ impl OAuthAuthenticator {
             scopes: &["https://graph.microsoft.com/Mail.Read", "offline_access"],
         }
     }
+
+    fn client_id(&self) -> ClientId {
+        ClientId::new(self.client_id.clone())
+    }
+
+    fn token_url(&self) -> Result<TokenUrl, AuthError> {
+        TokenUrl::new(self.token_url.to_owned()).map_err(auth_error)
+    }
 }
 
 impl Authenticator for OAuthAuthenticator {
@@ -36,9 +44,9 @@ impl Authenticator for OAuthAuthenticator {
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(auth_error)?;
         let port = listener.local_addr().map_err(auth_error)?.port();
 
-        let client = BasicClient::new(ClientId::new(self.client_id.clone()))
+        let client = BasicClient::new(self.client_id())
             .set_auth_uri(AuthUrl::new(self.auth_url.to_owned()).map_err(auth_error)?)
-            .set_token_uri(TokenUrl::new(self.token_url.to_owned()).map_err(auth_error)?)
+            .set_token_uri(self.token_url()?)
             .set_redirect_uri(
                 RedirectUrl::new(format!("http://localhost:{port}")).map_err(auth_error)?,
             );
@@ -63,22 +71,40 @@ impl Authenticator for OAuthAuthenticator {
             .await
             .map_err(|_| AuthError("délai de connexion dépassé".to_owned()))??;
 
-        let http = reqwest::ClientBuilder::new()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(auth_error)?;
         let response = client
             .exchange_code(code)
             .set_pkce_verifier(verifier)
-            .request_async(&http)
+            .request_async(&http_client()?)
             .await
             .map_err(auth_error)?;
 
-        Ok(Token {
-            access_token: response.access_token().secret().clone(),
-            refresh_token: response.refresh_token().map(|token| token.secret().clone()),
-            expires_at: response.expires_in().map(|delay| SystemTime::now() + delay),
-        })
+        Ok(to_token(&response))
+    }
+
+    async fn refresh(&self, refresh_token: &str) -> Result<Token, AuthError> {
+        let response = BasicClient::new(self.client_id())
+            .set_token_uri(self.token_url()?)
+            .exchange_refresh_token(&RefreshToken::new(refresh_token.to_owned()))
+            .request_async(&http_client()?)
+            .await
+            .map_err(auth_error)?;
+
+        Ok(to_token(&response))
+    }
+}
+
+fn http_client() -> Result<reqwest::Client, AuthError> {
+    reqwest::ClientBuilder::new()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(auth_error)
+}
+
+fn to_token(response: &BasicTokenResponse) -> Token {
+    Token {
+        access_token: response.access_token().secret().clone(),
+        refresh_token: response.refresh_token().map(|token| token.secret().clone()),
+        expires_at: response.expires_in().map(|delay| SystemTime::now() + delay),
     }
 }
 

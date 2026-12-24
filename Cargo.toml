@@ -8,10 +8,14 @@ anyhow = "1.0.105"
 application = { version = "0.1.0", path = "crates/application" }
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
+domain = { version = "0.1.0", path = "crates/domain" }
 dotenvy = "0.15.7"
 oauth = { version = "0.1.0", path = "crates/adapters/oauth" }
+outlook = { version = "0.1.0", path = "crates/adapters/outlook" }
+serde = { version = "1.0.230", features = ["derive"] }
 token-file = { version = "0.1.0", path = "crates/adapters/token-file" }
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+toml = "1.2.3"
 
 [workspace]
 members = ["crates/domain", "crates/application", "crates/adapters/*"]

@@ -12,3 +12,5 @@
 *.sqlite3
 
 .codegraph/
+
+rules.toml

@@ -29,10 +29,9 @@ pub async fn login(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
     use crate::Token;
+    use crate::access::tests::MemoryStore;
 
     struct FakeAuthenticator {
         refresh_token: Option<String>,
@@ -46,20 +45,9 @@ mod tests {
                 expires_at: None,
             })
         }
-    }
 
-    // `RefCell` autorise à modifier à travers `&self`.
-    #[derive(Default)]
-    struct MemoryStore(RefCell<Option<Token>>);
-
-    impl TokenStore for MemoryStore {
-        fn save(&self, _: &UserId, _: Provider, token: &Token) -> Result<(), StoreError> {
-            self.0.replace(Some(token.clone()));
-            Ok(())
-        }
-
-        fn load(&self, _: &UserId, _: Provider) -> Result<Option<Token>, StoreError> {
-            Ok(self.0.borrow().clone())
+        async fn refresh(&self, _: &str) -> Result<Token, AuthError> {
+            unreachable!("la connexion ne rafraîchit rien")
         }
     }
 
