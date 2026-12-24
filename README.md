@@ -1,0 +1,128 @@
+# rurter
+
+A command line mail sorter written in Rust. It files your inbox into folders, based on rules you write.
+
+Only Outlook and Hotmail are supported for now.
+
+## Requirements
+
+- A recent stable [Rust](https://rustup.rs) (built with 1.96)
+- macOS or Linux (the project does not build on Windows yet)
+- An Outlook or Hotmail account
+- An application registered with Microsoft (see below)
+
+## Setup
+
+### 1. Register the application
+
+On the [Azure portal](https://portal.azure.com), under "App registrations":
+
+1. Create a registration that accepts personal Microsoft accounts.
+2. Under "Authentication", add the "Mobile and desktop applications" platform with the redirect URI `http://localhost`.
+3. Copy the "Application (client) ID".
+
+### 2. Provide the client ID
+
+Create a `.env` file at the project root:
+
+```
+AZURE_CLIENT_ID=your-client-id
+```
+
+### 3. Sign in
+
+```bash
+cargo run -- login
+```
+
+Your browser opens the Microsoft sign-in page. `rurter` asks for permission to read and modify your mail.
+
+## Commands
+
+| Command | What it does | Changes the mailbox |
+|---|---|---|
+| `login` | Connects your mailbox | No |
+| `list` | Shows the latest emails and their category | No |
+| `senders` | Shows the most frequent senders | No |
+| `sort --dry-run` | Shows the folders to create and the emails to move | No |
+| `sort` | Creates the folders and moves the emails, **without asking** | Yes |
+
+Run each one with `cargo run -- <command>`. Use `--help` to see its options, such as `--limit` for the number of emails read.
+
+The command output is in French for now.
+
+To get started:
+
+```bash
+cargo run -- senders
+cargo run -- sort --dry-run
+cargo run -- sort --limit 10
+```
+
+## Rules
+
+Rules are read from `rules.toml` at the project root. The file is not versioned, since it contains your senders.
+
+```toml
+[[rule]]
+sender = "info@example.com"
+category = "Invoices"
+
+[[rule]]
+domain = "sncf-connect.com"
+category = "Travel"
+
+[[rule]]
+subject_contains = "newsletter"
+category = "Newsletters"
+
+[[rule]]
+sender = "ads@example.com"
+category = "Indésirables"
+```
+
+- A rule has exactly one criterion: `sender`, `domain` (subdomains included) or `subject_contains`.
+- The first matching rule wins.
+- Each category becomes a top-level folder.
+- `Indésirables` is a reserved name: those emails go to the junk folder.
+- Emails matching no rule stay in the inbox.
+
+No email is ever deleted.
+
+## Local data
+
+The session is stored in an unencrypted file that only you can read:
+
+- macOS: `~/Library/Application Support/rurter/tokens/`
+- Linux: `~/.config/rurter/tokens/`
+
+Set `RURTER_DATA_DIR` to use another directory.
+
+## Architecture
+
+Hexagonal architecture, one crate per part:
+
+| Directory | Role |
+|---|---|
+| `crates/domain` | Emails, categories and rules, with no dependencies |
+| `crates/application` | Use cases and ports |
+| `crates/adapters/oauth` | Browser sign-in |
+| `crates/adapters/outlook` | Reading and filing emails through Microsoft Graph |
+| `crates/adapters/token-file` | Session storage |
+| `src` | Command line |
+
+## Development
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all
+```
+
+## Planned
+
+- Remembering emails already sorted
+- AI classification for emails matching no rule
+- Scheduled automatic sorting
+- Gmail
+- Terminal user interface
