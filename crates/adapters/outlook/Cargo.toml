@@ -8,6 +8,8 @@ application = { version = "0.1.0", path = "../../application" }
 domain = { version = "0.1.0", path = "../../domain" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["time"] }
 
 [dev-dependencies]
 serde_json = "1.0.157"

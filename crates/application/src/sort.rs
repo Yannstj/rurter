@@ -1,0 +1,224 @@
+use std::collections::{BTreeMap, HashMap};
+
+use domain::{Email, RuleSet};
+
+use crate::{MailError, MailOrganizer, MailProvider, Target};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    Junk,
+    Folder(String),
+}
+
+pub struct SortGroup {
+    pub destination: Destination,
+    pub emails: Vec<Email>,
+    /// Absent pour le courrier indésirable et les dossiers pas encore créés.
+    folder_id: Option<String>,
+}
+
+pub struct SortPlan {
+    pub groups: Vec<SortGroup>,
+    pub folders_to_create: Vec<String>,
+    pub unmatched: usize,
+}
+
+#[derive(Default)]
+pub struct SortReport {
+    pub moved: usize,
+    pub errors: Vec<MailError>,
+}
+
+/// Décide quoi faire, sans rien modifier.
+pub async fn plan_sort(
+    mailbox: &impl MailProvider,
+    organizer: &impl MailOrganizer,
+    rules: &RuleSet,
+    limit: usize,
+) -> Result<SortPlan, MailError> {
+    let emails = mailbox.latest(limit).await?;
+    let existing: HashMap<String, String> = organizer
+        .folders()
+        .await?
+        .into_iter()
+        .map(|folder| (folder.name.to_lowercase(), folder.id))
+        .collect();
+
+    // La clé en minuscules évite de créer à la fois « Voyage » et « voyage ».
+    let mut groups: BTreeMap<String, SortGroup> = BTreeMap::new();
+    let mut unmatched = 0;
+    for email in emails {
+        let Some(category) = rules.classify(&email) else {
+            unmatched += 1;
+            continue;
+        };
+        let key = category.0.to_lowercase();
+        groups
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let (destination, folder_id) = if category.is_junk() {
+                    (Destination::Junk, None)
+                } else {
+                    let folder_id = existing.get(&key).cloned();
+                    (Destination::Folder(category.0.clone()), folder_id)
+                };
+                SortGroup {
+                    destination,
+                    emails: Vec::new(),
+                    folder_id,
+                }
+            })
+            .emails
+            .push(email);
+    }
+
+    let groups: Vec<SortGroup> = groups.into_values().collect();
+    let folders_to_create = groups
+        .iter()
+        .filter_map(|group| match (&group.destination, &group.folder_id) {
+            (Destination::Folder(name), None) => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+
+    Ok(SortPlan {
+        groups,
+        folders_to_create,
+        unmatched,
+    })
+}
+
+/// Applique le plan. Un échec n'arrête pas les autres déplacements.
+pub async fn apply_sort(organizer: &impl MailOrganizer, plan: SortPlan) -> SortReport {
+    let mut report = SortReport::default();
+
+    for group in plan.groups {
+        let folder_id = match (&group.destination, group.folder_id) {
+            (Destination::Folder(name), None) => match organizer.create_folder(name).await {
+                Ok(folder) => Some(folder.id),
+                Err(error) => {
+                    report.errors.push(error);
+                    continue;
+                }
+            },
+            (_, folder_id) => folder_id,
+        };
+
+        for email in group.emails {
+            let target = folder_id.as_deref().map_or(Target::Junk, Target::Folder);
+            match organizer.move_email(&email.id, target).await {
+                Ok(()) => report.moved += 1,
+                Err(error) => report.errors.push(error),
+            }
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use domain::{Category, Matcher, Rule};
+
+    use super::*;
+    use crate::Folder;
+
+    struct FakeMailbox;
+
+    impl MailProvider for FakeMailbox {
+        async fn latest(&self, _: usize) -> Result<Vec<Email>, MailError> {
+            Ok(["a@voyage.fr", "b@jeux.fr", "c@pub.fr", "d@inconnu.fr"]
+                .map(|sender| Email {
+                    id: sender.into(),
+                    sender: sender.into(),
+                    subject: String::new(),
+                })
+                .to_vec())
+        }
+    }
+
+    // `Mutex` : comme `RefCell`, mais utilisable entre plusieurs threads.
+    #[derive(Default)]
+    struct FakeOrganizer {
+        actions: Mutex<Vec<String>>,
+    }
+
+    impl FakeOrganizer {
+        fn record(&self, action: String) {
+            self.actions.lock().unwrap().push(action);
+        }
+    }
+
+    impl MailOrganizer for FakeOrganizer {
+        async fn folders(&self) -> Result<Vec<Folder>, MailError> {
+            Ok(vec![Folder {
+                id: "id-voyage".into(),
+                name: "VOYAGE".into(),
+            }])
+        }
+
+        async fn create_folder(&self, name: &str) -> Result<Folder, MailError> {
+            self.record(format!("créer {name}"));
+            Ok(Folder {
+                id: format!("id-{name}"),
+                name: name.into(),
+            })
+        }
+
+        async fn move_email(&self, email_id: &str, target: Target<'_>) -> Result<(), MailError> {
+            let destination = match target {
+                Target::Junk => "indésirables",
+                Target::Folder(id) => id,
+            };
+            self.record(format!("{email_id} -> {destination}"));
+            Ok(())
+        }
+    }
+
+    fn rules() -> RuleSet {
+        let rule = |domain: &str, category: &str| Rule {
+            matcher: Matcher::Domain(domain.into()),
+            category: Category(category.into()),
+        };
+        RuleSet::new(vec![
+            rule("voyage.fr", "Voyage"),
+            rule("jeux.fr", "Jeux"),
+            rule("pub.fr", "indésirables"),
+        ])
+    }
+
+    #[tokio::test]
+    async fn planning_modifies_nothing() {
+        let organizer = FakeOrganizer::default();
+
+        let plan = plan_sort(&FakeMailbox, &organizer, &rules(), 10)
+            .await
+            .unwrap();
+
+        assert_eq!(plan.folders_to_create, ["Jeux"]);
+        assert_eq!(plan.unmatched, 1);
+        assert!(organizer.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn applying_creates_missing_folders_and_moves_emails() {
+        let organizer = FakeOrganizer::default();
+        let plan = plan_sort(&FakeMailbox, &organizer, &rules(), 10)
+            .await
+            .unwrap();
+
+        let report = apply_sort(&organizer, plan).await;
+
+        assert_eq!(report.moved, 3);
+        assert_eq!(
+            *organizer.actions.lock().unwrap(),
+            [
+                "c@pub.fr -> indésirables",
+                "créer Jeux",
+                "b@jeux.fr -> id-Jeux",
+                "a@voyage.fr -> id-voyage",
+            ]
+        );
+    }
+}

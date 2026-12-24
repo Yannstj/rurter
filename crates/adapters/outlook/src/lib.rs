@@ -1,11 +1,16 @@
 use std::time::Duration;
 
-use application::{MailError, MailProvider};
+use application::{Folder, MailError, MailOrganizer, MailProvider, Target};
 use domain::Email;
+use reqwest::header::RETRY_AFTER;
+use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
 
 const GRAPH_URL: &str = "https://graph.microsoft.com/v1.0";
 const MAX_PAGE_SIZE: usize = 100;
+const MAX_ATTEMPTS: u32 = 5;
 
 pub struct OutlookMailbox {
     base_url: String,
@@ -13,11 +18,28 @@ pub struct OutlookMailbox {
     http: reqwest::Client,
 }
 
+// `<T>` : la même structure sert pour les pages de mails et de dossiers.
 #[derive(Deserialize)]
-struct Page {
-    value: Vec<Message>,
+struct Page<T> {
+    value: Vec<T>,
     #[serde(rename = "@odata.nextLink")]
     next_link: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderDto {
+    id: String,
+    display_name: String,
+}
+
+impl From<FolderDto> for Folder {
+    fn from(folder: FolderDto) -> Self {
+        Self {
+            id: folder.id,
+            name: folder.display_name,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,18 +88,37 @@ impl OutlookMailbox {
         }
     }
 
-    async fn page(&self, url: &str) -> Result<Page, MailError> {
-        self.http
-            .get(url)
+    /// Envoie la requête, en patientant si Microsoft demande de ralentir (429).
+    async fn send(&self, request: RequestBuilder) -> Result<Response, MailError> {
+        let request = request
             .bearer_auth(&self.access_token)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(mail_error)?
-            .json()
-            .await
-            .map_err(mail_error)
+            .timeout(Duration::from_secs(30));
+
+        let mut attempt = 1;
+        loop {
+            // Envoyer consomme la requête : on en envoie une copie pour pouvoir recommencer.
+            let copy = request
+                .try_clone()
+                .ok_or_else(|| MailError("requête impossible à répéter".to_owned()))?;
+            let response = copy.send().await.map_err(mail_error)?;
+
+            match response.status() {
+                StatusCode::TOO_MANY_REQUESTS if attempt < MAX_ATTEMPTS => {
+                    tokio::time::sleep(retry_delay(&response)).await;
+                    attempt += 1;
+                }
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                    return Err(MailError(
+                        "accès refusé : relance `rurter login`".to_owned(),
+                    ));
+                }
+                _ => return response.error_for_status().map_err(mail_error),
+            }
+        }
+    }
+
+    async fn read<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, MailError> {
+        self.send(request).await?.json().await.map_err(mail_error)
     }
 }
 
@@ -94,13 +135,63 @@ impl MailProvider for OutlookMailbox {
         });
 
         while let Some(url) = next {
-            let page = self.page(&url).await?;
+            let page: Page<Message> = self.read(self.http.get(url)).await?;
             emails.extend(page.value.into_iter().map(Email::from));
             next = page.next_link.filter(|_| emails.len() < limit);
         }
         emails.truncate(limit);
         Ok(emails)
     }
+}
+
+impl MailOrganizer for OutlookMailbox {
+    async fn folders(&self) -> Result<Vec<Folder>, MailError> {
+        let mut folders = Vec::new();
+        let mut next = Some(format!(
+            "{}/me/mailFolders?$select=id,displayName&$top={MAX_PAGE_SIZE}",
+            self.base_url
+        ));
+
+        while let Some(url) = next {
+            let page: Page<FolderDto> = self.read(self.http.get(url)).await?;
+            folders.extend(page.value.into_iter().map(Folder::from));
+            next = page.next_link;
+        }
+        Ok(folders)
+    }
+
+    async fn create_folder(&self, name: &str) -> Result<Folder, MailError> {
+        let request = self
+            .http
+            .post(format!("{}/me/mailFolders", self.base_url))
+            .json(&json!({ "displayName": name }));
+        let folder: FolderDto = self.read(request).await?;
+        Ok(folder.into())
+    }
+
+    async fn move_email(&self, email_id: &str, target: Target<'_>) -> Result<(), MailError> {
+        let destination = match target {
+            // Nom que Microsoft réserve à son dossier « Courrier indésirable ».
+            Target::Junk => "junkemail",
+            Target::Folder(id) => id,
+        };
+        let request = self
+            .http
+            .post(format!("{}/me/messages/{email_id}/move", self.base_url))
+            .json(&json!({ "destinationId": destination }));
+        self.send(request).await?;
+        Ok(())
+    }
+}
+
+fn retry_delay(response: &Response) -> Duration {
+    let seconds = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2);
+    Duration::from_secs(seconds.min(60))
 }
 
 fn mail_error(error: reqwest::Error) -> MailError {
@@ -110,8 +201,7 @@ fn mail_error(error: reqwest::Error) -> MailError {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-    use wiremock::matchers::{header, path};
+    use wiremock::matchers::{body_json, header, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -159,5 +249,27 @@ mod tests {
         let mailbox = OutlookMailbox::with_base_url(server.uri(), "token".into());
 
         assert!(mailbox.latest(5).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn retries_a_move_when_asked_to_slow_down() {
+        let server = MockServer::start().await;
+        let route = "/me/messages/1/move";
+        Mock::given(path(route))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path(route))
+            .and(body_json(json!({"destinationId": "junkemail"})))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mailbox = OutlookMailbox::with_base_url(server.uri(), "token".into());
+
+        assert!(mailbox.move_email("1", Target::Junk).await.is_ok());
     }
 }

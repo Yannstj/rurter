@@ -25,7 +25,10 @@ impl OAuthAuthenticator {
             client_id,
             auth_url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
             token_url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-            scopes: &["https://graph.microsoft.com/Mail.Read", "offline_access"],
+            scopes: &[
+                "https://graph.microsoft.com/Mail.ReadWrite",
+                "offline_access",
+            ],
         }
     }
 

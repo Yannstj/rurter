@@ -20,6 +20,29 @@ pub trait MailProvider {
     fn latest(&self, limit: usize) -> impl Future<Output = Result<Vec<Email>, MailError>> + Send;
 }
 
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+}
+
+pub enum Target<'a> {
+    Junk,
+    // `'a` : on prête l'identifiant, `Target` ne peut pas vivre plus longtemps que lui.
+    Folder(&'a str),
+}
+
+pub trait MailOrganizer {
+    fn folders(&self) -> impl Future<Output = Result<Vec<Folder>, MailError>> + Send;
+
+    fn create_folder(&self, name: &str) -> impl Future<Output = Result<Folder, MailError>> + Send;
+
+    fn move_email(
+        &self,
+        email_id: &str,
+        target: Target<'_>,
+    ) -> impl Future<Output = Result<(), MailError>> + Send;
+}
+
 pub trait Authenticator {
     // Équivaut à `async fn`, en exigeant en plus que le résultat puisse changer de thread (`Send`).
     fn authorize(&self) -> impl Future<Output = Result<Token, AuthError>> + Send;
