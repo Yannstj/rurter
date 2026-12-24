@@ -1,0 +1,10 @@
+[package]
+name = "application"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+thiserror = "2.0.24"
+
+[dev-dependencies]
+tokio = { version = "1.55.0", features = ["macros", "rt"] }
