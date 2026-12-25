@@ -33,7 +33,10 @@ pub async fn access_token(
     }
 
     let refresh_token = token.refresh_token.ok_or(AccessError::NotLoggedIn)?;
-    let mut renewed = authenticator.refresh(&refresh_token).await?;
+    let mut renewed = authenticator
+        .refresh(&refresh_token)
+        .await?
+        .ok_or(AccessError::NotLoggedIn)?;
     // Le serveur ne renvoie pas toujours un nouveau jeton de rafraîchissement.
     renewed.refresh_token.get_or_insert(refresh_token);
     store.save(user, provider, &renewed)?;
@@ -67,19 +70,21 @@ pub(crate) mod tests {
         }
     }
 
-    struct Refresher;
+    struct Refresher {
+        session_alive: bool,
+    }
 
     impl Authenticator for Refresher {
         async fn authorize(&self) -> Result<Token, AuthError> {
             unreachable!("aucune connexion attendue")
         }
 
-        async fn refresh(&self, _: &str) -> Result<Token, AuthError> {
-            Ok(Token {
+        async fn refresh(&self, _: &str) -> Result<Option<Token>, AuthError> {
+            Ok(self.session_alive.then(|| Token {
                 access_token: "new".into(),
                 refresh_token: None,
                 expires_at: None,
-            })
+            }))
         }
     }
 
@@ -92,7 +97,10 @@ pub(crate) mod tests {
     }
 
     async fn access(store: &MemoryStore) -> Result<String, AccessError> {
-        access_token(&Refresher, store, &UserId::local(), Provider::Outlook).await
+        let refresher = Refresher {
+            session_alive: true,
+        };
+        access_token(&refresher, store, &UserId::local(), Provider::Outlook).await
     }
 
     #[tokio::test]
@@ -107,6 +115,18 @@ pub(crate) mod tests {
         assert_eq!(access(&store).await.unwrap(), "new");
         let saved = store.0.borrow().clone().unwrap();
         assert!(saved.refresh_token.as_deref() == Some("refresh"));
+    }
+
+    #[tokio::test]
+    async fn asks_to_log_in_when_the_session_has_expired() {
+        let refresher = Refresher {
+            session_alive: false,
+        };
+        let store = store_expiring_in(10);
+
+        let result = access_token(&refresher, &store, &UserId::local(), Provider::Outlook).await;
+
+        assert!(matches!(result, Err(AccessError::NotLoggedIn)));
     }
 
     #[tokio::test]

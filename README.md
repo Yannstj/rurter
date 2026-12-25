@@ -49,6 +49,7 @@ Your browser opens the Microsoft sign-in page. `rurter` asks for permission to r
 | `undo` | Moves the emails of the last sort back to the inbox | Yes |
 | `sort --dry-run` | Shows the folders to create and the emails to move | No |
 | `sort` | Creates the folders and moves the emails, **without asking** | Yes |
+| `watch` | Runs `sort` again and again, every 24 hours | Yes |
 
 Run each one with `cargo run -- <command>`. Use `--help` to see its options, such as `--limit` for the number of emails read.
 
@@ -64,7 +65,7 @@ cargo run -- sort --limit 10
 
 ## Rules
 
-Rules are read from `rules.toml` at the project root. The file is not versioned, since it contains your senders.
+Rules are read from `rules.toml` in the current directory, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
 
 ```toml
 [[rule]]
@@ -91,6 +92,17 @@ category = "Indésirables"
 - Emails matching no rule stay in the inbox.
 
 No email is ever deleted. `undo` brings back the last sort; run it again for the one before. Fix your rules afterwards, or the next sort will move the same emails again. Folders created by `rurter` are kept.
+
+## Continuous sorting
+
+```bash
+cargo run -- watch                  # every 24 hours
+cargo run -- watch --interval 60    # in minutes
+```
+
+`watch` reads the latest 500 emails of the inbox (`--limit`). It sorts at once, then at every interval, until you press `Ctrl+C` or send `SIGTERM`. It finishes the sort in progress before stopping. Rules are read again each time, so you can edit them without restarting. A failed run is reported and retried 15 minutes later; only a lost session stops it.
+
+It only runs while the program is open and the computer awake.
 
 ## Local data
 
@@ -128,6 +140,6 @@ cargo fmt --all
 ## Planned
 
 - AI classification for emails matching no rule
-- Scheduled automatic sorting
+- Docker image
 - Gmail
 - Terminal user interface

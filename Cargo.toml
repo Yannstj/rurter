@@ -16,7 +16,7 @@ outlook = { version = "0.1.0", path = "crates/adapters/outlook" }
 serde = { version = "1.0.230", features = ["derive"] }
 store-sqlite = { version = "0.1.0", path = "crates/adapters/store-sqlite" }
 token-file = { version = "0.1.0", path = "crates/adapters/token-file" }
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "time"] }
 toml = "1.2.3"
 
 [workspace]

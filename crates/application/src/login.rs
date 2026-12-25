@@ -46,7 +46,7 @@ mod tests {
             })
         }
 
-        async fn refresh(&self, _: &str) -> Result<Token, AuthError> {
+        async fn refresh(&self, _: &str) -> Result<Option<Token>, AuthError> {
             unreachable!("la connexion ne rafraîchit rien")
         }
     }

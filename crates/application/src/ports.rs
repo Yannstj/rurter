@@ -55,8 +55,11 @@ pub trait Authenticator {
     // Équivaut à `async fn`, en exigeant en plus que le résultat puisse changer de thread (`Send`).
     fn authorize(&self) -> impl Future<Output = Result<Token, AuthError>> + Send;
 
-    fn refresh(&self, refresh_token: &str)
-    -> impl Future<Output = Result<Token, AuthError>> + Send;
+    /// `None` : la session n'est plus valable, il faut se reconnecter.
+    fn refresh(
+        &self,
+        refresh_token: &str,
+    ) -> impl Future<Output = Result<Option<Token>, AuthError>> + Send;
 }
 
 pub trait TokenStore {

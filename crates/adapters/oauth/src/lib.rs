@@ -3,10 +3,10 @@ mod callback;
 use std::time::{Duration, SystemTime};
 
 use application::{AuthError, Authenticator, Token};
-use oauth2::basic::{BasicClient, BasicTokenResponse};
+use oauth2::basic::{BasicClient, BasicErrorResponseType, BasicTokenResponse};
 use oauth2::{
-    AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, RefreshToken, Scope,
-    TokenResponse, TokenUrl, reqwest,
+    AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, RefreshToken, RequestTokenError,
+    Scope, TokenResponse, TokenUrl, reqwest,
 };
 use tokio::net::TcpListener;
 
@@ -84,15 +84,23 @@ impl Authenticator for OAuthAuthenticator {
         Ok(to_token(&response))
     }
 
-    async fn refresh(&self, refresh_token: &str) -> Result<Token, AuthError> {
+    async fn refresh(&self, refresh_token: &str) -> Result<Option<Token>, AuthError> {
         let response = BasicClient::new(self.client_id())
             .set_token_uri(self.token_url()?)
             .exchange_refresh_token(&RefreshToken::new(refresh_token.to_owned()))
             .request_async(&http_client()?)
-            .await
-            .map_err(auth_error)?;
+            .await;
 
-        Ok(to_token(&response))
+        match response {
+            Ok(response) => Ok(Some(to_token(&response))),
+            // `invalid_grant` : Microsoft ne reconnaît plus la session.
+            Err(RequestTokenError::ServerResponse(refusal))
+                if *refusal.error() == BasicErrorResponseType::InvalidGrant =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(auth_error(error)),
+        }
     }
 }
 

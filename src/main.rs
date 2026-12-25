@@ -1,7 +1,9 @@
 mod rules;
+mod watch;
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use application::{Decision, DecisionStore, Destination, ListedEmail, Provider, SortPlan, UserId};
@@ -27,8 +29,9 @@ enum Command {
     List {
         #[arg(long, default_value_t = 20)]
         limit: usize,
-        #[arg(long, default_value = "rules.toml")]
-        rules: PathBuf,
+        /// Par défaut : `rules.toml` ici, sinon dans le dossier de configuration
+        #[arg(long)]
+        rules: Option<PathBuf>,
     },
     /// Afficher les expéditeurs les plus fréquents, pour écrire les règles
     Senders {
@@ -38,8 +41,9 @@ enum Command {
         /// Nombre d'expéditeurs affichés
         #[arg(long, default_value_t = 30)]
         top: usize,
-        #[arg(long, default_value = "rules.toml")]
-        rules: PathBuf,
+        /// Par défaut : `rules.toml` ici, sinon dans le dossier de configuration
+        #[arg(long)]
+        rules: Option<PathBuf>,
     },
     /// Afficher les derniers mails déplacés
     History {
@@ -52,12 +56,24 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Trier en continu, à intervalle régulier (Ctrl+C pour arrêter)
+    Watch {
+        /// Minutes entre deux tris
+        #[arg(long, default_value_t = 24 * 60, value_parser = clap::value_parser!(u64).range(1..))]
+        interval: u64,
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+        /// Par défaut : `rules.toml` ici, sinon dans le dossier de configuration
+        #[arg(long)]
+        rules: Option<PathBuf>,
+    },
     /// Ranger les mails de la boîte de réception dans des dossiers
     Sort {
         #[arg(long, default_value_t = 100)]
         limit: usize,
-        #[arg(long, default_value = "rules.toml")]
-        rules: PathBuf,
+        /// Par défaut : `rules.toml` ici, sinon dans le dossier de configuration
+        #[arg(long)]
+        rules: Option<PathBuf>,
         /// Montrer ce qui serait fait, sans rien modifier
         #[arg(long)]
         dry_run: bool,
@@ -78,9 +94,9 @@ async fn main() -> Result<()> {
             application::login(&authenticator()?, &store, &user, Provider::Outlook).await?;
             println!("Connexion enregistrée.");
         }
-        Command::List { limit, rules } => list(&store, &user, limit, &rules).await?,
+        Command::List { limit, rules } => list(&store, &user, limit, &rules_path(rules)?).await?,
         Command::Senders { limit, top, rules } => {
-            senders(&store, &user, limit, top, &rules).await?
+            senders(&store, &user, limit, top, &rules_path(rules)?).await?
         }
         Command::History { limit } => history(&user, limit)?,
         Command::Undo { dry_run } => undo(&store, &user, dry_run).await?,
@@ -88,7 +104,15 @@ async fn main() -> Result<()> {
             limit,
             rules,
             dry_run,
-        } => sort(&store, &user, limit, &rules, dry_run).await?,
+        } => sort(&store, &user, limit, &rules_path(rules)?, dry_run).await?,
+        Command::Watch {
+            interval,
+            limit,
+            rules,
+        } => {
+            let minutes = Duration::from_secs(interval * 60);
+            watch::run(&store, &user, minutes, limit, &rules_path(rules)?).await?
+        }
     }
     Ok(())
 }
@@ -253,6 +277,17 @@ fn authenticator() -> Result<OAuthAuthenticator> {
     let client_id = env::var("AZURE_CLIENT_ID")
         .context("AZURE_CLIENT_ID manquant (variable d'environnement ou fichier .env)")?;
     Ok(OAuthAuthenticator::outlook(client_id))
+}
+
+fn rules_path(chosen: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = chosen {
+        return Ok(path);
+    }
+    let local = PathBuf::from("rules.toml");
+    if local.exists() {
+        return Ok(local);
+    }
+    Ok(data_dir()?.join("rules.toml"))
 }
 
 fn data_dir() -> Result<PathBuf> {
