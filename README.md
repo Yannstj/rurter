@@ -2,14 +2,14 @@
 
 A command line mail sorter written in Rust. It files your inbox into folders, based on rules you write.
 
-Only Outlook and Hotmail are supported for now.
+Outlook, Hotmail and Gmail are supported.
 
 ## Requirements
 
 - A recent stable [Rust](https://rustup.rs) (built with 1.96)
 - macOS or Linux (the project does not build on Windows yet)
-- An Outlook or Hotmail account
-- An application registered with Microsoft (see below)
+- An Outlook, Hotmail or Gmail account
+- An application registered with Microsoft or Google (see below)
 
 ## Setup
 
@@ -36,6 +36,32 @@ cargo run -- login
 ```
 
 Your browser opens the Microsoft sign-in page. `rurter` asks for permission to read and modify your mail.
+
+## Gmail setup
+
+In the [Google Cloud console](https://console.cloud.google.com):
+
+1. Create a project and enable the **Gmail API**.
+2. In "Google Auth Platform", choose an **External** audience, then set the publishing status to **In production**. In "Testing" status the session expires after 7 days.
+3. Under "Clients", create a client of type **Desktop app**.
+4. Add its ID and secret to `.env`:
+
+```
+GOOGLE_CLIENT_ID=your-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
+```
+
+Then sign in:
+
+```bash
+cargo run -- login --mailbox gmail
+```
+
+Google warns that the app is not verified, since it is your own: continue through "Advanced". `rurter` asks for the `gmail.modify` permission.
+
+With Gmail, folders are labels: a sorted email gets the label and leaves the inbox.
+
+For Docker, sign in with `just docker-login --mailbox gmail`, then add `COMPOSE_PROFILES=gmail` to `.env` so that `up` also sorts Gmail.
 
 ## Commands
 
@@ -69,7 +95,7 @@ With [`just`](https://github.com/casey/just) installed, `just` lists the shortcu
 
 ## Mailboxes
 
-Commands work on Outlook by default; `--mailbox gmail` picks Gmail, which is not supported yet. Rules, history and `undo` are separate for each mailbox.
+Commands work on Outlook by default; `--mailbox gmail` picks Gmail. Rules, history and `undo` are separate for each mailbox.
 
 ## Rules
 
@@ -118,7 +144,9 @@ They can be set in `.env`.
 
 | Variable | Default | Role |
 |---|---|---|
-| `AZURE_CLIENT_ID` | required | Application registered with Microsoft |
+| `AZURE_CLIENT_ID` | for Outlook | Application registered with Microsoft |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | for Gmail | Application registered with Google |
+| `COMPOSE_PROFILES` | empty | `gmail` to also sort Gmail with Docker |
 | `RURTER_INTERVAL` | `1440` | Minutes between two runs of `watch` |
 | `RURTER_LIMIT` | `500` | Emails read by each run of `watch` |
 | `RURTER_DATA_DIR` | see "Local data" | Session and history. Set by the Docker image |
@@ -165,6 +193,7 @@ Hexagonal architecture, one crate per part:
 | `crates/application` | Use cases and ports |
 | `crates/adapters/oauth` | Browser sign-in |
 | `crates/adapters/outlook` | Reading and filing emails through Microsoft Graph |
+| `crates/adapters/gmail` | Reading and labelling emails through the Gmail API |
 | `crates/adapters/token-file` | Session storage |
 | `crates/adapters/store-sqlite` | History of moved emails |
 | `src` | Command line |
@@ -180,5 +209,4 @@ cargo fmt --all
 ## Planned
 
 - AI classification for emails matching no rule
-- Gmail
 - Terminal user interface

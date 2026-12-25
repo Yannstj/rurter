@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     DecisionStore, MailOrganizer, MoveOutcome, Provider, SortError, StoreError, Target, UserId,
 };
@@ -19,9 +21,27 @@ pub async fn undo_last_sort(
 ) -> Result<UndoReport, StoreError> {
     let mut report = UndoReport::default();
 
-    for decision in decisions.last_run(user, provider)? {
+    let run = decisions.last_run(user, provider)?;
+    if run.is_empty() {
+        return Ok(report);
+    }
+    let folders: HashMap<String, String> = match organizer.folders().await {
+        Ok(folders) => folders
+            .into_iter()
+            .map(|folder| (folder.name.to_lowercase(), folder.id))
+            .collect(),
+        Err(error) => {
+            report.errors.push(error.into());
+            return Ok(report);
+        }
+    };
+
+    for decision in run {
+        let folder = folders
+            .get(&decision.destination.to_lowercase())
+            .map(String::as_str);
         match organizer
-            .move_email(&decision.email_id, Target::Inbox)
+            .move_email(&decision.email_id, Target::Inbox { folder })
             .await
         {
             Ok(MoveOutcome::Moved) => report.restored += 1,
@@ -50,14 +70,23 @@ mod tests {
 
     impl MailOrganizer for FakeOrganizer {
         async fn folders(&self) -> Result<Vec<Folder>, MailError> {
-            unreachable!()
+            Ok(vec![Folder {
+                id: "id-voyage".into(),
+                name: "voyage".into(),
+            }])
         }
 
         async fn create_folder(&self, _: &str) -> Result<Folder, MailError> {
             unreachable!()
         }
 
-        async fn move_email(&self, id: &str, _: Target<'_>) -> Result<MoveOutcome, MailError> {
+        async fn move_email(&self, id: &str, target: Target<'_>) -> Result<MoveOutcome, MailError> {
+            assert!(matches!(
+                target,
+                Target::Inbox {
+                    folder: Some("id-voyage")
+                }
+            ));
             match id {
                 "ok" => Ok(MoveOutcome::Moved),
                 "disparu" => Ok(MoveOutcome::Gone),

@@ -181,7 +181,7 @@ impl MailOrganizer for OutlookMailbox {
     ) -> Result<MoveOutcome, MailError> {
         let destination = match target {
             // Noms que Microsoft réserve à ses dossiers, quelle que soit la langue.
-            Target::Inbox => "inbox",
+            Target::Inbox { .. } => "inbox",
             Target::Junk => "junkemail",
             Target::Folder(id) => id,
         };
@@ -301,7 +301,10 @@ mod tests {
             .await;
 
         let mailbox = OutlookMailbox::with_base_url(server.uri(), "token".into());
-        let outcome = mailbox.move_email("1", Target::Inbox).await.unwrap();
+        let outcome = mailbox
+            .move_email("1", Target::Inbox { folder: None })
+            .await
+            .unwrap();
 
         assert_eq!(outcome, MoveOutcome::Gone);
     }

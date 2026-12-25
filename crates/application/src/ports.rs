@@ -33,7 +33,11 @@ pub enum MoveOutcome {
 }
 
 pub enum Target<'a> {
-    Inbox,
+    /// Retour dans la boîte de réception. `folder` : le dossier que le mail quitte, s'il existe
+    /// encore (avec Gmail, il faut retirer son libellé).
+    Inbox {
+        folder: Option<&'a str>,
+    },
     Junk,
     // `'a` : on prête l'identifiant, `Target` ne peut pas vivre plus longtemps que lui.
     Folder(&'a str),

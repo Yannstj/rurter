@@ -1,9 +1,9 @@
 _default:
     @just --list --unsorted
 
-# Se connecter à Outlook
-login:
-    cargo run -q -- login
+# Se connecter à sa boîte
+login *args:
+    cargo run -q -- login {{args}}
 
 # Derniers mails et leur catégorie
 list *args:
@@ -48,10 +48,10 @@ fmt:
     cargo fmt --all
 
 # Se connecter depuis Docker (une seule fois)
-docker-login:
+docker-login *args:
     mkdir -p config
     docker compose build
-    docker compose run --rm -p 127.0.0.1:8765:8765 rurter login
+    docker compose run --rm -p 127.0.0.1:8765:8765 rurter login {{args}}
 
 # Lancer le tri en arrière-plan
 up:

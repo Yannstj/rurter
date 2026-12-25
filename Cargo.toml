@@ -11,6 +11,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 dirs = "7.0.0"
 domain = { version = "0.1.0", path = "crates/domain" }
 dotenvy = "0.15.7"
+gmail = { version = "0.1.0", path = "crates/adapters/gmail" }
 oauth = { version = "0.1.0", path = "crates/adapters/oauth" }
 outlook = { version = "0.1.0", path = "crates/adapters/outlook" }
 serde = { version = "1.0.230", features = ["derive"] }

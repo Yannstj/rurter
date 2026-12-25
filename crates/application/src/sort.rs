@@ -241,7 +241,7 @@ mod tests {
             target: Target<'_>,
         ) -> Result<MoveOutcome, MailError> {
             let destination = match target {
-                Target::Inbox => "boîte",
+                Target::Inbox { .. } => "boîte",
                 Target::Junk => "indésirables",
                 Target::Folder(id) => id,
             };

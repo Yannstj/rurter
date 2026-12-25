@@ -1,3 +1,4 @@
+mod mail;
 mod rules;
 mod watch;
 
@@ -10,6 +11,8 @@ use anyhow::{Context, Result};
 use application::{Decision, DecisionStore, Destination, ListedEmail, Provider, SortPlan, UserId};
 use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand, ValueEnum};
+use gmail::GmailMailbox;
+use mail::AnyMailbox;
 use oauth::OAuthAuthenticator;
 use outlook::OutlookMailbox;
 use store_sqlite::SqliteDecisionStore;
@@ -307,13 +310,12 @@ fn print_plan(plan: &SortPlan, detailed: bool) {
     println!("\nSans règle, laissés en place : {}", plan.unmatched);
 }
 
-async fn mailbox(
-    store: &FileTokenStore,
-    user: &UserId,
-    provider: Provider,
-) -> Result<OutlookMailbox> {
+async fn mailbox(store: &FileTokenStore, user: &UserId, provider: Provider) -> Result<AnyMailbox> {
     let token = application::access_token(&authenticator(provider)?, store, user, provider).await?;
-    Ok(OutlookMailbox::new(token))
+    Ok(match provider {
+        Provider::Outlook => AnyMailbox::Outlook(OutlookMailbox::new(token)),
+        Provider::Gmail => AnyMailbox::Gmail(GmailMailbox::new(token)),
+    })
 }
 
 /// Un objet de mail vient de l'extérieur : sans ce filtre, il pourrait piloter le terminal.
@@ -322,12 +324,17 @@ fn printable(text: &str) -> String {
 }
 
 fn authenticator(provider: Provider) -> Result<OAuthAuthenticator> {
-    if provider == Provider::Gmail {
-        anyhow::bail!("Gmail n'est pas encore pris en charge");
-    }
-    let client_id = env::var("AZURE_CLIENT_ID")
-        .context("AZURE_CLIENT_ID manquant (variable d'environnement ou fichier .env)")?;
-    Ok(OAuthAuthenticator::outlook(client_id))
+    let required = |name: &str| {
+        env::var(name)
+            .with_context(|| format!("{name} manquant (variable d'environnement ou fichier .env)"))
+    };
+    Ok(match provider {
+        Provider::Outlook => OAuthAuthenticator::outlook(required("AZURE_CLIENT_ID")?),
+        Provider::Gmail => OAuthAuthenticator::gmail(
+            required("GOOGLE_CLIENT_ID")?,
+            env::var("GOOGLE_CLIENT_SECRET").ok(),
+        ),
+    })
 }
 
 fn rules_path(chosen: Option<PathBuf>, provider: Provider) -> Result<PathBuf> {

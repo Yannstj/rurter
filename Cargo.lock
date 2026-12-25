@@ -530,6 +530,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmail"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "domain",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1319,6 +1332,7 @@ dependencies = [
  "dirs",
  "domain",
  "dotenvy",
+ "gmail",
  "oauth",
  "outlook",
  "serde",

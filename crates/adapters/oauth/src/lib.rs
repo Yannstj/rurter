@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 use application::{AuthError, Authenticator, Token};
 use oauth2::basic::{BasicClient, BasicErrorResponseType, BasicTokenResponse};
 use oauth2::{
-    AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, RefreshToken, RequestTokenError,
-    Scope, TokenResponse, TokenUrl, reqwest,
+    AuthType, AuthUrl, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl,
+    RefreshToken, RequestTokenError, Scope, TokenResponse, TokenUrl, reqwest,
 };
 use tokio::net::TcpListener;
 
@@ -18,6 +18,9 @@ pub struct OAuthAuthenticator {
     auth_url: &'static str,
     token_url: &'static str,
     scopes: &'static [&'static str],
+    client_secret: Option<String>,
+    extra_parameters: &'static [(&'static str, &'static str)],
+    redirect_host: &'static str,
     listen_on: SocketAddr,
 }
 
@@ -33,6 +36,22 @@ impl OAuthAuthenticator {
             ],
             // Port 0 : le système choisit un port libre.
             listen_on: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            client_secret: None,
+            extra_parameters: &[],
+            redirect_host: "localhost",
+        }
+    }
+
+    pub fn gmail(client_id: String, client_secret: Option<String>) -> Self {
+        Self {
+            auth_url: "https://accounts.google.com/o/oauth2/v2/auth",
+            token_url: "https://oauth2.googleapis.com/token",
+            scopes: &["https://www.googleapis.com/auth/gmail.modify"],
+            client_secret,
+            // Sans ces deux paramètres, Google ne donne pas de jeton de rafraîchissement.
+            extra_parameters: &[("access_type", "offline"), ("prompt", "consent")],
+            redirect_host: "127.0.0.1",
+            ..Self::outlook(client_id)
         }
     }
 
@@ -42,8 +61,13 @@ impl OAuthAuthenticator {
         self
     }
 
-    fn client_id(&self) -> ClientId {
-        ClientId::new(self.client_id.clone())
+    fn client(&self) -> BasicClient {
+        let client = BasicClient::new(ClientId::new(self.client_id.clone()))
+            .set_auth_type(AuthType::RequestBody);
+        match &self.client_secret {
+            Some(secret) => client.set_client_secret(ClientSecret::new(secret.clone())),
+            None => client,
+        }
     }
 
     fn token_url(&self) -> Result<TokenUrl, AuthError> {
@@ -58,24 +82,29 @@ impl Authenticator for OAuthAuthenticator {
             .map_err(auth_error)?;
         let port = listener.local_addr().map_err(auth_error)?.port();
 
-        let client = BasicClient::new(self.client_id())
+        let client = self
+            .client()
             .set_auth_uri(AuthUrl::new(self.auth_url.to_owned()).map_err(auth_error)?)
             .set_token_uri(self.token_url()?)
             .set_redirect_uri(
-                RedirectUrl::new(format!("http://localhost:{port}")).map_err(auth_error)?,
+                RedirectUrl::new(format!("http://{}:{port}", self.redirect_host))
+                    .map_err(auth_error)?,
             );
 
         // PKCE : prouve que celui qui échange le code est celui qui a lancé la connexion.
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let (url, state) = client
+        let mut request = client
             .authorize_url(CsrfToken::new_random)
             .add_scopes(
                 self.scopes
                     .iter()
                     .map(|scope| Scope::new((*scope).to_owned())),
             )
-            .set_pkce_challenge(challenge)
-            .url();
+            .set_pkce_challenge(challenge);
+        for (name, value) in self.extra_parameters {
+            request = request.add_extra_param(*name, *value);
+        }
+        let (url, state) = request.url();
 
         println!("Ouvre cette adresse si le navigateur ne s'ouvre pas :\n{url}");
         // Échec sans conséquence : l'adresse est affichée juste au-dessus.
@@ -96,7 +125,8 @@ impl Authenticator for OAuthAuthenticator {
     }
 
     async fn refresh(&self, refresh_token: &str) -> Result<Option<Token>, AuthError> {
-        let response = BasicClient::new(self.client_id())
+        let response = self
+            .client()
             .set_token_uri(self.token_url()?)
             .exchange_refresh_token(&RefreshToken::new(refresh_token.to_owned()))
             .request_async(&http_client()?)

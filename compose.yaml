@@ -1,5 +1,5 @@
 services:
-  rurter:
+  rurter: &rurter
     build: .
     env_file: .env
     environment:
@@ -12,6 +12,12 @@ services:
     # Laisse finir le tri en cours avant de couper.
     stop_grace_period: 2m
     restart: unless-stopped
+
+  # Démarre seulement avec `COMPOSE_PROFILES=gmail` dans `.env`.
+  rurter-gmail:
+    <<: *rurter
+    command: ["watch", "--mailbox", "gmail"]
+    profiles: [gmail]
 
 volumes:
   rurter-data:
