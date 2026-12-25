@@ -13,6 +13,6 @@
 
 .codegraph/
 
-rules.toml
+rules*.toml
 
 config/

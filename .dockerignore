@@ -3,7 +3,7 @@ target
 config
 **/.env
 **/*.env
-**/rules.toml
+**/rules*.toml
 **/*.db
 .codegraph
 .idea

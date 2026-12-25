@@ -3,7 +3,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use application::{Decision, DecisionStore, Source, StoreError, UserId};
+use application::{Decision, DecisionStore, Provider, Source, StoreError, UserId};
 use rusqlite::{Connection, Row, params};
 
 const SCHEMA: &str = "
@@ -17,15 +17,19 @@ const SCHEMA: &str = "
         source      TEXT NOT NULL,
         decided_at  INTEGER NOT NULL,
         run_id      INTEGER NOT NULL DEFAULT 0,
-        undone      INTEGER NOT NULL DEFAULT 0
+        undone      INTEGER NOT NULL DEFAULT 0,
+        mailbox     TEXT NOT NULL DEFAULT 'outlook'
     )";
 
-/// Pour les bases créées avant `undo`.
-const ADD_UNDO_COLUMNS: &str = "
-    ALTER TABLE decisions ADD COLUMN run_id INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE decisions ADD COLUMN undone INTEGER NOT NULL DEFAULT 0;";
+/// Colonnes ajoutées après la première version, pour mettre à niveau les bases existantes.
+const ADDED_COLUMNS: [(&str, &str); 3] = [
+    ("run_id", "INTEGER NOT NULL DEFAULT 0"),
+    ("undone", "INTEGER NOT NULL DEFAULT 0"),
+    ("mailbox", "TEXT NOT NULL DEFAULT 'outlook'"),
+];
 
-const COLUMNS: &str = "email_id, sender, subject, destination, source, decided_at, run_id, undone";
+const COLUMNS: &str =
+    "email_id, sender, subject, destination, source, decided_at, run_id, undone, mailbox";
 
 pub struct SqliteDecisionStore {
     connection: Connection,
@@ -73,11 +77,14 @@ impl SqliteDecisionStore {
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
-    let up_to_date = connection
-        .prepare("SELECT 1 FROM pragma_table_info('decisions') WHERE name = 'run_id'")?
-        .exists([])?;
-    if !up_to_date {
-        connection.execute_batch(ADD_UNDO_COLUMNS)?;
+    for (name, definition) in ADDED_COLUMNS {
+        let present = connection
+            .prepare("SELECT 1 FROM pragma_table_info('decisions') WHERE name = ?1")?
+            .exists([name])?;
+        if !present {
+            let statement = format!("ALTER TABLE decisions ADD COLUMN {name} {definition}");
+            connection.execute(&statement, [])?;
+        }
     }
     Ok(())
 }
@@ -97,8 +104,8 @@ impl DecisionStore for SqliteDecisionStore {
         self.connection
             .execute(
                 "INSERT INTO decisions
-                 (user_id, email_id, sender, subject, destination, source, decided_at, run_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (user_id, email_id, sender, subject, destination, source, decided_at, run_id, mailbox)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     user.as_str(),
                     decision.email_id,
@@ -107,27 +114,34 @@ impl DecisionStore for SqliteDecisionStore {
                     decision.destination,
                     source,
                     decided_at,
-                    decision.run_id
+                    decision.run_id,
+                    decision.provider.name()
                 ],
             )
             .map_err(store_error)?;
         Ok(())
     }
 
-    fn history(&self, user: &UserId, limit: usize) -> Result<Vec<Decision>, StoreError> {
+    fn history(
+        &self,
+        user: &UserId,
+        provider: Provider,
+        limit: usize,
+    ) -> Result<Vec<Decision>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.select(
-            "WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2",
-            params![user.as_str(), limit],
+            "WHERE user_id = ?1 AND mailbox = ?2 ORDER BY id DESC LIMIT ?3",
+            params![user.as_str(), provider.name(), limit],
         )
     }
 
-    fn last_run(&self, user: &UserId) -> Result<Vec<Decision>, StoreError> {
+    fn last_run(&self, user: &UserId, provider: Provider) -> Result<Vec<Decision>, StoreError> {
         self.select(
-            "WHERE user_id = ?1 AND undone = 0 AND run_id =
-                 (SELECT MAX(run_id) FROM decisions WHERE user_id = ?1 AND undone = 0)
+            "WHERE user_id = ?1 AND mailbox = ?2 AND undone = 0 AND run_id =
+                 (SELECT MAX(run_id) FROM decisions
+                  WHERE user_id = ?1 AND mailbox = ?2 AND undone = 0)
              ORDER BY id DESC",
-            params![user.as_str()],
+            params![user.as_str(), provider.name()],
         )
     }
 
@@ -135,8 +149,13 @@ impl DecisionStore for SqliteDecisionStore {
         self.connection
             .execute(
                 "UPDATE decisions SET undone = 1
-                 WHERE user_id = ?1 AND run_id = ?2 AND email_id = ?3",
-                params![user.as_str(), decision.run_id, decision.email_id],
+                 WHERE user_id = ?1 AND run_id = ?2 AND email_id = ?3 AND mailbox = ?4",
+                params![
+                    user.as_str(),
+                    decision.run_id,
+                    decision.email_id,
+                    decision.provider.name()
+                ],
             )
             .map_err(store_error)?;
         Ok(())
@@ -148,7 +167,13 @@ fn to_decision(row: &Row) -> rusqlite::Result<Decision> {
         "rule" => Source::Rule,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
+    let provider = match row.get::<_, String>(8)?.as_str() {
+        "outlook" => Provider::Outlook,
+        "gmail" => Provider::Gmail,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
     Ok(Decision {
+        provider,
         run_id: row.get(6)?,
         undone: row.get(7)?,
         email_id: row.get(0)?,
@@ -174,6 +199,7 @@ mod tests {
 
     fn decision(email_id: &str) -> Decision {
         Decision {
+            provider: Provider::Outlook,
             run_id: 1,
             undone: false,
             email_id: email_id.into(),
@@ -201,10 +227,10 @@ mod tests {
         let store = SqliteDecisionStore::open(&path).unwrap();
 
         assert_eq!(
-            store.history(&user, 10).unwrap(),
+            store.history(&user, Provider::Outlook, 10).unwrap(),
             [decision("2"), decision("1")]
         );
-        assert_eq!(store.history(&user, 1).unwrap().len(), 1);
+        assert_eq!(store.history(&user, Provider::Outlook, 1).unwrap().len(), 1);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
@@ -222,11 +248,14 @@ mod tests {
         store.record(&user, &older).unwrap();
         store.record(&user, &newer).unwrap();
 
-        assert_eq!(store.last_run(&user).unwrap(), std::slice::from_ref(&newer));
+        assert_eq!(
+            store.last_run(&user, Provider::Outlook).unwrap(),
+            std::slice::from_ref(&newer)
+        );
         store.mark_undone(&user, &newer).unwrap();
 
-        assert_eq!(store.last_run(&user).unwrap(), [older]);
-        assert!(store.history(&user, 1).unwrap()[0].undone);
+        assert_eq!(store.last_run(&user, Provider::Outlook).unwrap(), [older]);
+        assert!(store.history(&user, Provider::Outlook, 1).unwrap()[0].undone);
     }
 
     #[test]
@@ -245,6 +274,30 @@ mod tests {
 
         let store = SqliteDecisionStore::open(&path).unwrap();
 
-        assert_eq!(store.last_run(&UserId::local()).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .last_run(&UserId::local(), Provider::Outlook)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn keeps_mailboxes_apart() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteDecisionStore::open(&directory.path().join("rurter.db")).unwrap();
+        let user = UserId::local();
+        let outlook = decision("1");
+        let gmail = Decision {
+            provider: Provider::Gmail,
+            run_id: 2,
+            ..decision("2")
+        };
+        store.record(&user, &outlook).unwrap();
+        store.record(&user, &gmail).unwrap();
+
+        assert_eq!(store.last_run(&user, Provider::Outlook).unwrap(), [outlook]);
+        assert_eq!(store.history(&user, Provider::Gmail, 10).unwrap(), [gmail]);
     }
 }

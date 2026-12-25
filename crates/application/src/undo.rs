@@ -1,4 +1,6 @@
-use crate::{DecisionStore, MailOrganizer, MoveOutcome, SortError, StoreError, Target, UserId};
+use crate::{
+    DecisionStore, MailOrganizer, MoveOutcome, Provider, SortError, StoreError, Target, UserId,
+};
 
 #[derive(Default)]
 pub struct UndoReport {
@@ -13,10 +15,11 @@ pub async fn undo_last_sort(
     organizer: &impl MailOrganizer,
     decisions: &impl DecisionStore,
     user: &UserId,
+    provider: Provider,
 ) -> Result<UndoReport, StoreError> {
     let mut report = UndoReport::default();
 
-    for decision in decisions.last_run(user)? {
+    for decision in decisions.last_run(user, provider)? {
         match organizer
             .move_email(&decision.email_id, Target::Inbox)
             .await
@@ -73,13 +76,14 @@ mod tests {
             unreachable!()
         }
 
-        fn history(&self, _: &UserId, _: usize) -> Result<Vec<Decision>, StoreError> {
+        fn history(&self, _: &UserId, _: Provider, _: usize) -> Result<Vec<Decision>, StoreError> {
             unreachable!()
         }
 
-        fn last_run(&self, _: &UserId) -> Result<Vec<Decision>, StoreError> {
+        fn last_run(&self, _: &UserId, _: Provider) -> Result<Vec<Decision>, StoreError> {
             Ok(["ok", "disparu", "échec"]
                 .map(|id| Decision {
+                    provider: Provider::Outlook,
                     run_id: 1,
                     email_id: id.into(),
                     sender: String::new(),
@@ -102,9 +106,14 @@ mod tests {
     async fn keeps_failed_moves_so_they_can_be_retried() {
         let decisions = FakeDecisions::default();
 
-        let report = undo_last_sort(&FakeOrganizer, &decisions, &UserId::local())
-            .await
-            .unwrap();
+        let report = undo_last_sort(
+            &FakeOrganizer,
+            &decisions,
+            &UserId::local(),
+            Provider::Outlook,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
             (report.restored, report.gone, report.errors.len()),

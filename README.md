@@ -67,9 +67,13 @@ cargo run -- sort --limit 10
 
 With [`just`](https://github.com/casey/just) installed, `just` lists the shortcuts: `just dry-run`, `just sort --limit 10`, `just check`, `just up`, `just logs`... It is optional.
 
+## Mailboxes
+
+Commands work on Outlook by default; `--mailbox gmail` picks Gmail, which is not supported yet. Rules, history and `undo` are separate for each mailbox.
+
 ## Rules
 
-Rules are read from `rules.toml` in the current directory, then in `config/`, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
+Each mailbox has its own rules, in `rules-outlook.toml` or `rules-gmail.toml`. The file is read from the current directory, then in `config/`, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
 
 ```toml
 [[rule]]
@@ -127,7 +131,7 @@ They can be set in `.env`.
 Docker runs `watch` in the background. You still need the `.env` file described above.
 
 ```bash
-mkdir -p config                      # put your rules.toml in it
+mkdir -p config                      # put your rules-outlook.toml in it
 docker compose build
 docker compose run --rm -p 127.0.0.1:8765:8765 rurter login
 docker compose up -d

@@ -72,10 +72,15 @@ pub trait DecisionStore {
     fn record(&self, user: &UserId, decision: &Decision) -> Result<(), StoreError>;
 
     /// Les dernières décisions, de la plus récente à la plus ancienne.
-    fn history(&self, user: &UserId, limit: usize) -> Result<Vec<Decision>, StoreError>;
+    fn history(
+        &self,
+        user: &UserId,
+        provider: Provider,
+        limit: usize,
+    ) -> Result<Vec<Decision>, StoreError>;
 
     /// Les déplacements pas encore annulés du tri le plus récent.
-    fn last_run(&self, user: &UserId) -> Result<Vec<Decision>, StoreError>;
+    fn last_run(&self, user: &UserId, provider: Provider) -> Result<Vec<Decision>, StoreError>;
 
     fn mark_undone(&self, user: &UserId, decision: &Decision) -> Result<(), StoreError>;
 }

@@ -5,7 +5,7 @@ use domain::{Category, Email, RuleSet};
 use thiserror::Error;
 
 use crate::{
-    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome, Source,
+    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome, Provider, Source,
     StoreError, Target, UserId,
 };
 
@@ -106,6 +106,7 @@ pub async fn apply_sort(
     organizer: &impl MailOrganizer,
     decisions: &impl DecisionStore,
     user: &UserId,
+    provider: Provider,
     plan: SortPlan,
 ) -> SortReport {
     let mut report = SortReport::default();
@@ -143,6 +144,7 @@ pub async fn apply_sort(
 
             // Noté mail par mail : une interruption ne fait pas perdre ce qui est déjà déplacé.
             let decision = Decision {
+                provider,
                 run_id,
                 email_id: email.id,
                 sender: email.sender,
@@ -178,11 +180,11 @@ mod tests {
             Ok(())
         }
 
-        fn history(&self, _: &UserId, _: usize) -> Result<Vec<Decision>, StoreError> {
+        fn history(&self, _: &UserId, _: Provider, _: usize) -> Result<Vec<Decision>, StoreError> {
             Ok(self.0.lock().unwrap().clone())
         }
 
-        fn last_run(&self, _: &UserId) -> Result<Vec<Decision>, StoreError> {
+        fn last_run(&self, _: &UserId, _: Provider) -> Result<Vec<Decision>, StoreError> {
             unreachable!("le tri n'annule rien")
         }
 
@@ -281,7 +283,14 @@ mod tests {
             .unwrap();
 
         let decisions = FakeDecisions::default();
-        let report = apply_sort(&organizer, &decisions, &UserId::local(), plan).await;
+        let report = apply_sort(
+            &organizer,
+            &decisions,
+            &UserId::local(),
+            Provider::Outlook,
+            plan,
+        )
+        .await;
 
         let recorded: Vec<String> = decisions
             .0

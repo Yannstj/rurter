@@ -25,9 +25,7 @@ impl FileTokenStore {
     }
 
     fn path(&self, user: &UserId, provider: Provider) -> PathBuf {
-        let name = match provider {
-            Provider::Outlook => "outlook.json",
-        };
+        let name = format!("{}.json", provider.name());
         self.root.join("tokens").join(user.as_str()).join(name)
     }
 

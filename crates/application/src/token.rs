@@ -3,6 +3,17 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
     Outlook,
+    Gmail,
+}
+
+impl Provider {
+    /// Nom stable, utilisé dans les noms de fichiers et dans la base.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Outlook => "outlook",
+            Provider::Gmail => "gmail",
+        }
+    }
 }
 
 // Pas de `Debug` : les jetons ne doivent pas pouvoir finir dans un log.
