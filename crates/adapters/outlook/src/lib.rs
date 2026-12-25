@@ -92,6 +92,8 @@ impl OutlookMailbox {
     async fn send(&self, request: RequestBuilder) -> Result<Response, MailError> {
         let request = request
             .bearer_auth(&self.access_token)
+            // Sans cela, Outlook change l'identifiant d'un mail quand on le déplace.
+            .header("Prefer", "IdType=\"ImmutableId\"")
             .timeout(Duration::from_secs(30));
 
         let mut attempt = 1;
@@ -262,6 +264,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(path(route))
+            .and(header("prefer", "IdType=\"ImmutableId\""))
             .and(body_json(json!({"destinationId": "junkemail"})))
             .respond_with(ResponseTemplate::new(201))
             .expect(1)

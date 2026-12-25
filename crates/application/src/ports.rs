@@ -1,14 +1,14 @@
 use domain::Email;
 use thiserror::Error;
 
-use crate::{Provider, Token, UserId};
+use crate::{Decision, Provider, Token, UserId};
 
 #[derive(Debug, Error)]
 #[error("connexion refusée : {0}")]
 pub struct AuthError(pub String);
 
 #[derive(Debug, Error)]
-#[error("accès aux jetons impossible : {0}")]
+#[error("accès aux données locales impossible : {0}")]
 pub struct StoreError(pub String);
 
 #[derive(Debug, Error)]
@@ -55,4 +55,11 @@ pub trait TokenStore {
     fn save(&self, user: &UserId, provider: Provider, token: &Token) -> Result<(), StoreError>;
 
     fn load(&self, user: &UserId, provider: Provider) -> Result<Option<Token>, StoreError>;
+}
+
+pub trait DecisionStore {
+    fn record(&self, user: &UserId, decision: &Decision) -> Result<(), StoreError>;
+
+    /// Les dernières décisions, de la plus récente à la plus ancienne.
+    fn history(&self, user: &UserId, limit: usize) -> Result<Vec<Decision>, StoreError>;
 }

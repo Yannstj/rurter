@@ -44,6 +44,7 @@ Your browser opens the Microsoft sign-in page. `rurter` asks for permission to r
 | `login` | Connects your mailbox | No |
 | `list` | Shows the latest emails and their category | No |
 | `senders` | Shows the most frequent senders | No |
+| `history` | Shows the latest moved emails | No |
 | `sort --dry-run` | Shows the folders to create and the emails to move | No |
 | `sort` | Creates the folders and moves the emails, **without asking** | Yes |
 
@@ -96,6 +97,8 @@ The session is stored in an unencrypted file that only you can read:
 - macOS: `~/Library/Application Support/rurter/tokens/`
 - Linux: `~/.config/rurter/tokens/`
 
+Every moved email (sender, subject, folder, date) is recorded in `rurter.db`, a SQLite database next to the `tokens` directory, also readable by you only.
+
 Set `RURTER_DATA_DIR` to use another directory.
 
 ## Architecture
@@ -109,6 +112,7 @@ Hexagonal architecture, one crate per part:
 | `crates/adapters/oauth` | Browser sign-in |
 | `crates/adapters/outlook` | Reading and filing emails through Microsoft Graph |
 | `crates/adapters/token-file` | Session storage |
+| `crates/adapters/store-sqlite` | History of moved emails |
 | `src` | Command line |
 
 ## Development
@@ -121,7 +125,7 @@ cargo fmt --all
 
 ## Planned
 
-- Remembering emails already sorted
+- Undoing a sort
 - AI classification for emails matching no rule
 - Scheduled automatic sorting
 - Gmail

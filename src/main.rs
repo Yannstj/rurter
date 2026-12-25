@@ -4,10 +4,12 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use application::{Destination, ListedEmail, Provider, SortPlan, UserId};
+use application::{Decision, DecisionStore, Destination, ListedEmail, Provider, SortPlan, UserId};
+use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand};
 use oauth::OAuthAuthenticator;
 use outlook::OutlookMailbox;
+use store_sqlite::SqliteDecisionStore;
 use token_file::FileTokenStore;
 
 #[derive(Parser)]
@@ -39,6 +41,11 @@ enum Command {
         #[arg(long, default_value = "rules.toml")]
         rules: PathBuf,
     },
+    /// Afficher les derniers mails déplacés
+    History {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Ranger les mails de la boîte de réception dans des dossiers
     Sort {
         #[arg(long, default_value_t = 100)]
@@ -69,6 +76,7 @@ async fn main() -> Result<()> {
         Command::Senders { limit, top, rules } => {
             senders(&store, &user, limit, top, &rules).await?
         }
+        Command::History { limit } => history(&user, limit)?,
         Command::Sort {
             limit,
             rules,
@@ -134,12 +142,37 @@ async fn sort(
         return Ok(());
     }
 
-    let report = application::apply_sort(&mailbox, plan).await;
+    // Ouverte avant de déplacer : si la base est inutilisable, rien n'est touché.
+    let decisions = decision_store()?;
+    let report = application::apply_sort(&mailbox, &decisions, user, plan).await;
     println!("\n{} mails déplacés.", report.moved);
     if let Some(error) = report.errors.first() {
         anyhow::bail!("{} échecs, le premier : {error}", report.errors.len());
     }
     Ok(())
+}
+
+fn history(user: &UserId, limit: usize) -> Result<()> {
+    for Decision {
+        sender,
+        subject,
+        destination,
+        decided_at,
+        ..
+    } in decision_store()?.history(user, limit)?
+    {
+        println!(
+            "{}  [{destination}] {} : {}",
+            DateTime::<Local>::from(decided_at).format("%d/%m/%Y %H:%M"),
+            printable(&sender),
+            printable(&subject)
+        );
+    }
+    Ok(())
+}
+
+fn decision_store() -> Result<SqliteDecisionStore> {
+    Ok(SqliteDecisionStore::open(&data_dir()?.join("rurter.db"))?)
 }
 
 fn print_plan(plan: &SortPlan, detailed: bool) {

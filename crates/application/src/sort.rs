@@ -1,8 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
+use std::time::SystemTime;
 
-use domain::{Email, RuleSet};
+use domain::{Category, Email, RuleSet};
+use thiserror::Error;
 
-use crate::{MailError, MailOrganizer, MailProvider, Target};
+use crate::{
+    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, Source, StoreError, Target,
+    UserId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
@@ -23,10 +28,18 @@ pub struct SortPlan {
     pub unmatched: usize,
 }
 
+#[derive(Debug, Error)]
+pub enum SortError {
+    #[error(transparent)]
+    Mail(#[from] MailError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 #[derive(Default)]
 pub struct SortReport {
     pub moved: usize,
-    pub errors: Vec<MailError>,
+    pub errors: Vec<SortError>,
 }
 
 /// Décide quoi faire, sans rien modifier.
@@ -88,8 +101,13 @@ pub async fn plan_sort(
     })
 }
 
-/// Applique le plan. Un échec n'arrête pas les autres déplacements.
-pub async fn apply_sort(organizer: &impl MailOrganizer, plan: SortPlan) -> SortReport {
+/// Applique le plan et note chaque déplacement. Un échec n'arrête pas les autres.
+pub async fn apply_sort(
+    organizer: &impl MailOrganizer,
+    decisions: &impl DecisionStore,
+    user: &UserId,
+    plan: SortPlan,
+) -> SortReport {
     let mut report = SortReport::default();
 
     for group in plan.groups {
@@ -97,18 +115,36 @@ pub async fn apply_sort(organizer: &impl MailOrganizer, plan: SortPlan) -> SortR
             (Destination::Folder(name), None) => match organizer.create_folder(name).await {
                 Ok(folder) => Some(folder.id),
                 Err(error) => {
-                    report.errors.push(error);
+                    report.errors.push(error.into());
                     continue;
                 }
             },
             (_, folder_id) => folder_id,
         };
 
+        let destination = match &group.destination {
+            Destination::Junk => Category::JUNK,
+            Destination::Folder(name) => name,
+        };
         for email in group.emails {
             let target = folder_id.as_deref().map_or(Target::Junk, Target::Folder);
-            match organizer.move_email(&email.id, target).await {
-                Ok(()) => report.moved += 1,
-                Err(error) => report.errors.push(error),
+            if let Err(error) = organizer.move_email(&email.id, target).await {
+                report.errors.push(error.into());
+                continue;
+            }
+            report.moved += 1;
+
+            // Noté mail par mail : une interruption ne fait pas perdre ce qui est déjà déplacé.
+            let decision = Decision {
+                email_id: email.id,
+                sender: email.sender,
+                subject: email.subject,
+                destination: destination.to_owned(),
+                source: Source::Rule,
+                decided_at: SystemTime::now(),
+            };
+            if let Err(error) = decisions.record(user, &decision) {
+                report.errors.push(error.into());
             }
         }
     }
@@ -123,6 +159,20 @@ mod tests {
 
     use super::*;
     use crate::Folder;
+
+    #[derive(Default)]
+    struct FakeDecisions(Mutex<Vec<Decision>>);
+
+    impl DecisionStore for FakeDecisions {
+        fn record(&self, _: &UserId, decision: &Decision) -> Result<(), StoreError> {
+            self.0.lock().unwrap().push(decision.clone());
+            Ok(())
+        }
+
+        fn history(&self, _: &UserId, _: usize) -> Result<Vec<Decision>, StoreError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
 
     struct FakeMailbox;
 
@@ -208,7 +258,17 @@ mod tests {
             .await
             .unwrap();
 
-        let report = apply_sort(&organizer, plan).await;
+        let decisions = FakeDecisions::default();
+        let report = apply_sort(&organizer, &decisions, &UserId::local(), plan).await;
+
+        let recorded: Vec<String> = decisions
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|decision| decision.destination.clone())
+            .collect();
+        assert_eq!(recorded, ["Indésirables", "Jeux", "Voyage"]);
 
         assert_eq!(report.moved, 3);
         assert_eq!(
