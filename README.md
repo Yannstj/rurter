@@ -45,6 +45,8 @@ Your browser opens the Microsoft sign-in page. `rurter` asks for permission to r
 | `list` | Shows the latest emails and their category | No |
 | `senders` | Shows the most frequent senders | No |
 | `history` | Shows the latest moved emails | No |
+| `undo --dry-run` | Shows what `undo` would bring back | No |
+| `undo` | Moves the emails of the last sort back to the inbox | Yes |
 | `sort --dry-run` | Shows the folders to create and the emails to move | No |
 | `sort` | Creates the folders and moves the emails, **without asking** | Yes |
 
@@ -88,7 +90,7 @@ category = "Indésirables"
 - `Indésirables` is a reserved name: those emails go to the junk folder.
 - Emails matching no rule stay in the inbox.
 
-No email is ever deleted.
+No email is ever deleted. `undo` brings back the last sort; run it again for the one before. Fix your rules afterwards, or the next sort will move the same emails again. Folders created by `rurter` are kept.
 
 ## Local data
 
@@ -125,7 +127,6 @@ cargo fmt --all
 
 ## Planned
 
-- Undoing a sort
 - AI classification for emails matching no rule
 - Scheduled automatic sorting
 - Gmail

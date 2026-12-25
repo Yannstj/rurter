@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use application::{Folder, MailError, MailOrganizer, MailProvider, Target};
+use application::{Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, Target};
 use domain::Email;
 use reqwest::header::RETRY_AFTER;
 use reqwest::{RequestBuilder, Response, StatusCode};
@@ -114,13 +114,16 @@ impl OutlookMailbox {
                         "accès refusé : relance `rurter login`".to_owned(),
                     ));
                 }
-                _ => return response.error_for_status().map_err(mail_error),
+                _ => return Ok(response),
             }
         }
     }
 
     async fn read<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, MailError> {
-        self.send(request).await?.json().await.map_err(mail_error)
+        checked(self.send(request).await?)?
+            .json()
+            .await
+            .map_err(mail_error)
     }
 }
 
@@ -171,9 +174,14 @@ impl MailOrganizer for OutlookMailbox {
         Ok(folder.into())
     }
 
-    async fn move_email(&self, email_id: &str, target: Target<'_>) -> Result<(), MailError> {
+    async fn move_email(
+        &self,
+        email_id: &str,
+        target: Target<'_>,
+    ) -> Result<MoveOutcome, MailError> {
         let destination = match target {
-            // Nom que Microsoft réserve à son dossier « Courrier indésirable ».
+            // Noms que Microsoft réserve à ses dossiers, quelle que soit la langue.
+            Target::Inbox => "inbox",
             Target::Junk => "junkemail",
             Target::Folder(id) => id,
         };
@@ -181,9 +189,17 @@ impl MailOrganizer for OutlookMailbox {
             .http
             .post(format!("{}/me/messages/{email_id}/move", self.base_url))
             .json(&json!({ "destinationId": destination }));
-        self.send(request).await?;
-        Ok(())
+        let response = self.send(request).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(MoveOutcome::Gone);
+        }
+        checked(response)?;
+        Ok(MoveOutcome::Moved)
     }
+}
+
+fn checked(response: Response) -> Result<Response, MailError> {
+    response.error_for_status().map_err(mail_error)
 }
 
 fn retry_delay(response: &Response) -> Duration {
@@ -274,5 +290,19 @@ mod tests {
         let mailbox = OutlookMailbox::with_base_url(server.uri(), "token".into());
 
         assert!(mailbox.move_email("1", Target::Junk).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn reports_a_vanished_email() {
+        let server = MockServer::start().await;
+        Mock::given(path("/me/messages/1/move"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+
+        let mailbox = OutlookMailbox::with_base_url(server.uri(), "token".into());
+        let outcome = mailbox.move_email("1", Target::Inbox).await.unwrap();
+
+        assert_eq!(outcome, MoveOutcome::Gone);
     }
 }

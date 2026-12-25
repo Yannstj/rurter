@@ -15,8 +15,17 @@ const SCHEMA: &str = "
         subject     TEXT NOT NULL,
         destination TEXT NOT NULL,
         source      TEXT NOT NULL,
-        decided_at  INTEGER NOT NULL
+        decided_at  INTEGER NOT NULL,
+        run_id      INTEGER NOT NULL DEFAULT 0,
+        undone      INTEGER NOT NULL DEFAULT 0
     )";
+
+/// Pour les bases créées avant `undo`.
+const ADD_UNDO_COLUMNS: &str = "
+    ALTER TABLE decisions ADD COLUMN run_id INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE decisions ADD COLUMN undone INTEGER NOT NULL DEFAULT 0;";
+
+const COLUMNS: &str = "email_id, sender, subject, destination, source, decided_at, run_id, undone";
 
 pub struct SqliteDecisionStore {
     connection: Connection,
@@ -41,8 +50,36 @@ impl SqliteDecisionStore {
 
         let connection = Connection::open(path).map_err(store_error)?;
         connection.execute(SCHEMA, []).map_err(store_error)?;
+        migrate(&connection).map_err(store_error)?;
         Ok(Self { connection })
     }
+
+    /// `filter` est toujours un texte écrit ici, jamais une donnée extérieure.
+    fn select(
+        &self,
+        filter: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<Decision>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!("SELECT {COLUMNS} FROM decisions {filter}"))
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map(parameters, to_decision)
+            .map_err(store_error)?;
+        // Une liste de `Result` se rassemble en un seul `Result` : la première erreur l'emporte.
+        rows.collect::<Result<_, _>>().map_err(store_error)
+    }
+}
+
+fn migrate(connection: &Connection) -> rusqlite::Result<()> {
+    let up_to_date = connection
+        .prepare("SELECT 1 FROM pragma_table_info('decisions') WHERE name = 'run_id'")?
+        .exists([])?;
+    if !up_to_date {
+        connection.execute_batch(ADD_UNDO_COLUMNS)?;
+    }
+    Ok(())
 }
 
 impl DecisionStore for SqliteDecisionStore {
@@ -60,8 +97,8 @@ impl DecisionStore for SqliteDecisionStore {
         self.connection
             .execute(
                 "INSERT INTO decisions
-                 (user_id, email_id, sender, subject, destination, source, decided_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (user_id, email_id, sender, subject, destination, source, decided_at, run_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     user.as_str(),
                     decision.email_id,
@@ -69,7 +106,8 @@ impl DecisionStore for SqliteDecisionStore {
                     decision.subject,
                     decision.destination,
                     source,
-                    decided_at
+                    decided_at,
+                    decision.run_id
                 ],
             )
             .map_err(store_error)?;
@@ -77,19 +115,31 @@ impl DecisionStore for SqliteDecisionStore {
     }
 
     fn history(&self, user: &UserId, limit: usize) -> Result<Vec<Decision>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT email_id, sender, subject, destination, source, decided_at
-                 FROM decisions WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2",
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.select(
+            "WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2",
+            params![user.as_str(), limit],
+        )
+    }
+
+    fn last_run(&self, user: &UserId) -> Result<Vec<Decision>, StoreError> {
+        self.select(
+            "WHERE user_id = ?1 AND undone = 0 AND run_id =
+                 (SELECT MAX(run_id) FROM decisions WHERE user_id = ?1 AND undone = 0)
+             ORDER BY id DESC",
+            params![user.as_str()],
+        )
+    }
+
+    fn mark_undone(&self, user: &UserId, decision: &Decision) -> Result<(), StoreError> {
+        self.connection
+            .execute(
+                "UPDATE decisions SET undone = 1
+                 WHERE user_id = ?1 AND run_id = ?2 AND email_id = ?3",
+                params![user.as_str(), decision.run_id, decision.email_id],
             )
             .map_err(store_error)?;
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = statement
-            .query_map(params![user.as_str(), limit], to_decision)
-            .map_err(store_error)?;
-        // Une liste de `Result` se rassemble en un seul `Result` : la première erreur l'emporte.
-        rows.collect::<Result<_, _>>().map_err(store_error)
+        Ok(())
     }
 }
 
@@ -99,6 +149,8 @@ fn to_decision(row: &Row) -> rusqlite::Result<Decision> {
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     Ok(Decision {
+        run_id: row.get(6)?,
+        undone: row.get(7)?,
         email_id: row.get(0)?,
         sender: row.get(1)?,
         subject: row.get(2)?,
@@ -122,6 +174,8 @@ mod tests {
 
     fn decision(email_id: &str) -> Decision {
         Decision {
+            run_id: 1,
+            undone: false,
             email_id: email_id.into(),
             sender: "a@b.fr".into(),
             subject: "L'objet; DROP TABLE decisions".into(),
@@ -153,5 +207,44 @@ mod tests {
         assert_eq!(store.history(&user, 1).unwrap().len(), 1);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn undoes_one_run_at_a_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteDecisionStore::open(&directory.path().join("rurter.db")).unwrap();
+        let user = UserId::local();
+        let older = decision("1");
+        let newer = Decision {
+            run_id: 2,
+            ..decision("2")
+        };
+        store.record(&user, &older).unwrap();
+        store.record(&user, &newer).unwrap();
+
+        assert_eq!(store.last_run(&user).unwrap(), std::slice::from_ref(&newer));
+        store.mark_undone(&user, &newer).unwrap();
+
+        assert_eq!(store.last_run(&user).unwrap(), [older]);
+        assert!(store.history(&user, 1).unwrap()[0].undone);
+    }
+
+    #[test]
+    fn upgrades_an_existing_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rurter.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE decisions (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL,
+                     email_id TEXT NOT NULL, sender TEXT NOT NULL, subject TEXT NOT NULL,
+                     destination TEXT NOT NULL, source TEXT NOT NULL, decided_at INTEGER NOT NULL);
+                 INSERT INTO decisions VALUES (1, 'local', '1', 'a@b.fr', 's', 'Voyage', 'rule', 0);",
+            )
+            .unwrap();
+
+        let store = SqliteDecisionStore::open(&path).unwrap();
+
+        assert_eq!(store.last_run(&UserId::local()).unwrap().len(), 1);
     }
 }

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use domain::{Category, Email, RuleSet};
 use thiserror::Error;
 
 use crate::{
-    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, Source, StoreError, Target,
-    UserId,
+    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome, Source,
+    StoreError, Target, UserId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +109,9 @@ pub async fn apply_sort(
     plan: SortPlan,
 ) -> SortReport {
     let mut report = SortReport::default();
+    let run_id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64);
 
     for group in plan.groups {
         let folder_id = match (&group.destination, group.folder_id) {
@@ -128,20 +131,26 @@ pub async fn apply_sort(
         };
         for email in group.emails {
             let target = folder_id.as_deref().map_or(Target::Junk, Target::Folder);
-            if let Err(error) = organizer.move_email(&email.id, target).await {
-                report.errors.push(error.into());
-                continue;
+            match organizer.move_email(&email.id, target).await {
+                Ok(MoveOutcome::Moved) => {}
+                Ok(MoveOutcome::Gone) => continue,
+                Err(error) => {
+                    report.errors.push(error.into());
+                    continue;
+                }
             }
             report.moved += 1;
 
             // Noté mail par mail : une interruption ne fait pas perdre ce qui est déjà déplacé.
             let decision = Decision {
+                run_id,
                 email_id: email.id,
                 sender: email.sender,
                 subject: email.subject,
                 destination: destination.to_owned(),
                 source: Source::Rule,
                 decided_at: SystemTime::now(),
+                undone: false,
             };
             if let Err(error) = decisions.record(user, &decision) {
                 report.errors.push(error.into());
@@ -171,6 +180,14 @@ mod tests {
 
         fn history(&self, _: &UserId, _: usize) -> Result<Vec<Decision>, StoreError> {
             Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn last_run(&self, _: &UserId) -> Result<Vec<Decision>, StoreError> {
+            unreachable!("le tri n'annule rien")
+        }
+
+        fn mark_undone(&self, _: &UserId, _: &Decision) -> Result<(), StoreError> {
+            unreachable!("le tri n'annule rien")
         }
     }
 
@@ -216,13 +233,18 @@ mod tests {
             })
         }
 
-        async fn move_email(&self, email_id: &str, target: Target<'_>) -> Result<(), MailError> {
+        async fn move_email(
+            &self,
+            email_id: &str,
+            target: Target<'_>,
+        ) -> Result<MoveOutcome, MailError> {
             let destination = match target {
+                Target::Inbox => "boîte",
                 Target::Junk => "indésirables",
                 Target::Folder(id) => id,
             };
             self.record(format!("{email_id} -> {destination}"));
-            Ok(())
+            Ok(MoveOutcome::Moved)
         }
     }
 

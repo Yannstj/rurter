@@ -46,6 +46,12 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Remettre dans la boîte de réception les mails du dernier tri
+    Undo {
+        /// Montrer les mails concernés, sans rien modifier
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Ranger les mails de la boîte de réception dans des dossiers
     Sort {
         #[arg(long, default_value_t = 100)]
@@ -77,6 +83,7 @@ async fn main() -> Result<()> {
             senders(&store, &user, limit, top, &rules).await?
         }
         Command::History { limit } => history(&user, limit)?,
+        Command::Undo { dry_run } => undo(&store, &user, dry_run).await?,
         Command::Sort {
             limit,
             rules,
@@ -158,15 +165,48 @@ fn history(user: &UserId, limit: usize) -> Result<()> {
         subject,
         destination,
         decided_at,
+        undone,
         ..
     } in decision_store()?.history(user, limit)?
     {
+        let status = if undone { " (annulé)" } else { "" };
         println!(
-            "{}  [{destination}] {} : {}",
+            "{}  [{destination}]{status} {} : {}",
             DateTime::<Local>::from(decided_at).format("%d/%m/%Y %H:%M"),
             printable(&sender),
             printable(&subject)
         );
+    }
+    Ok(())
+}
+
+async fn undo(store: &FileTokenStore, user: &UserId, dry_run: bool) -> Result<()> {
+    let decisions = decision_store()?;
+
+    if dry_run {
+        for decision in decisions.last_run(user)? {
+            println!(
+                "[{}] {} : {}",
+                decision.destination,
+                printable(&decision.sender),
+                printable(&decision.subject)
+            );
+        }
+        println!("\nSimulation : rien n'a été modifié.");
+        return Ok(());
+    }
+
+    let mailbox = mailbox(store, user).await?;
+    let report = application::undo_last_sort(&mailbox, &decisions, user).await?;
+    println!(
+        "{} mails remis dans la boîte de réception.",
+        report.restored
+    );
+    if report.gone > 0 {
+        println!("{} mails n'existent plus.", report.gone);
+    }
+    if let Some(error) = report.errors.first() {
+        anyhow::bail!("{} échecs, le premier : {error}", report.errors.len());
     }
     Ok(())
 }

@@ -25,7 +25,15 @@ pub struct Folder {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveOutcome {
+    Moved,
+    /// Le mail n'existe plus, par exemple supprimé définitivement.
+    Gone,
+}
+
 pub enum Target<'a> {
+    Inbox,
     Junk,
     // `'a` : on prête l'identifiant, `Target` ne peut pas vivre plus longtemps que lui.
     Folder(&'a str),
@@ -40,7 +48,7 @@ pub trait MailOrganizer {
         &self,
         email_id: &str,
         target: Target<'_>,
-    ) -> impl Future<Output = Result<(), MailError>> + Send;
+    ) -> impl Future<Output = Result<MoveOutcome, MailError>> + Send;
 }
 
 pub trait Authenticator {
@@ -62,4 +70,9 @@ pub trait DecisionStore {
 
     /// Les dernières décisions, de la plus récente à la plus ancienne.
     fn history(&self, user: &UserId, limit: usize) -> Result<Vec<Decision>, StoreError>;
+
+    /// Les déplacements pas encore annulés du tri le plus récent.
+    fn last_run(&self, user: &UserId) -> Result<Vec<Decision>, StoreError>;
+
+    fn mark_undone(&self, user: &UserId, decision: &Decision) -> Result<(), StoreError>;
 }
