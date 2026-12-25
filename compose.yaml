@@ -1,0 +1,17 @@
+services:
+  rurter:
+    build: .
+    env_file: .env
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      - rurter-data:/data
+      - ./config:/config:ro
+    # Sans lui, Ctrl+C est ignoré par le premier processus d'un conteneur.
+    init: true
+    # Laisse finir le tri en cours avant de couper.
+    stop_grace_period: 2m
+    restart: unless-stopped
+
+volumes:
+  rurter-data:

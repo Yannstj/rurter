@@ -2,6 +2,7 @@ mod rules;
 mod watch;
 
 use std::env;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,7 +25,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Se connecter à sa boîte Outlook / Hotmail
-    Login,
+    Login {
+        /// Port local qui reçoit le retour du navigateur (0 : au choix du système)
+        #[arg(long, env = "RURTER_LOGIN_PORT", default_value_t = 0)]
+        port: u16,
+        /// Interface d'écoute de ce port
+        #[arg(long, env = "RURTER_LOGIN_BIND", default_value = "127.0.0.1")]
+        bind: IpAddr,
+    },
     /// Afficher les derniers mails et leur catégorie, sans rien modifier
     List {
         #[arg(long, default_value_t = 20)]
@@ -59,9 +67,9 @@ enum Command {
     /// Trier en continu, à intervalle régulier (Ctrl+C pour arrêter)
     Watch {
         /// Minutes entre deux tris
-        #[arg(long, default_value_t = 24 * 60, value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, env = "RURTER_INTERVAL", default_value_t = 24 * 60, value_parser = clap::value_parser!(u64).range(1..))]
         interval: u64,
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, env = "RURTER_LIMIT", default_value_t = 500)]
         limit: usize,
         /// Par défaut : `rules.toml` ici, sinon dans le dossier de configuration
         #[arg(long)]
@@ -82,16 +90,17 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    // Le fichier `.env` est facultatif.
+    // Le fichier `.env` est facultatif. Lu avant les options, qui peuvent venir de ses variables.
     let _ = dotenvy::dotenv();
+    let cli = Cli::parse();
 
     let store = FileTokenStore::new(data_dir()?);
     let user = UserId::local();
 
     match cli.command {
-        Command::Login => {
-            application::login(&authenticator()?, &store, &user, Provider::Outlook).await?;
+        Command::Login { port, bind } => {
+            let authenticator = authenticator()?.listen_on(SocketAddr::new(bind, port));
+            application::login(&authenticator, &store, &user, Provider::Outlook).await?;
             println!("Connexion enregistrée.");
         }
         Command::List { limit, rules } => list(&store, &user, limit, &rules_path(rules)?).await?,
@@ -283,9 +292,11 @@ fn rules_path(chosen: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = chosen {
         return Ok(path);
     }
-    let local = PathBuf::from("rules.toml");
-    if local.exists() {
-        return Ok(local);
+    // `config/` est le dossier partagé avec le conteneur Docker.
+    for local in ["rules.toml", "config/rules.toml"] {
+        if Path::new(local).exists() {
+            return Ok(local.into());
+        }
     }
     Ok(data_dir()?.join("rules.toml"))
 }

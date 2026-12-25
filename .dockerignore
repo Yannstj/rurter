@@ -1,0 +1,10 @@
+target
+.git
+config
+**/.env
+**/*.env
+**/rules.toml
+**/*.db
+.codegraph
+.idea
+.vscode

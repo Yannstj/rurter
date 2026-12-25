@@ -1,5 +1,6 @@
 mod callback;
 
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime};
 
 use application::{AuthError, Authenticator, Token};
@@ -17,6 +18,7 @@ pub struct OAuthAuthenticator {
     auth_url: &'static str,
     token_url: &'static str,
     scopes: &'static [&'static str],
+    listen_on: SocketAddr,
 }
 
 impl OAuthAuthenticator {
@@ -29,7 +31,15 @@ impl OAuthAuthenticator {
                 "https://graph.microsoft.com/Mail.ReadWrite",
                 "offline_access",
             ],
+            // Port 0 : le système choisit un port libre.
+            listen_on: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         }
+    }
+
+    /// Adresse où attendre le retour du navigateur, à fixer dans un conteneur.
+    pub fn listen_on(mut self, address: SocketAddr) -> Self {
+        self.listen_on = address;
+        self
     }
 
     fn client_id(&self) -> ClientId {
@@ -43,8 +53,9 @@ impl OAuthAuthenticator {
 
 impl Authenticator for OAuthAuthenticator {
     async fn authorize(&self) -> Result<Token, AuthError> {
-        // Port 0 : le système choisit un port libre.
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(auth_error)?;
+        let listener = TcpListener::bind(self.listen_on)
+            .await
+            .map_err(auth_error)?;
         let port = listener.local_addr().map_err(auth_error)?.port();
 
         let client = BasicClient::new(self.client_id())

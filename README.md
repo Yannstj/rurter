@@ -63,9 +63,13 @@ cargo run -- sort --dry-run
 cargo run -- sort --limit 10
 ```
 
+## Shortcuts
+
+With [`just`](https://github.com/casey/just) installed, `just` lists the shortcuts: `just dry-run`, `just sort --limit 10`, `just check`, `just up`, `just logs`... It is optional.
+
 ## Rules
 
-Rules are read from `rules.toml` in the current directory, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
+Rules are read from `rules.toml` in the current directory, then in `config/`, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
 
 ```toml
 [[rule]]
@@ -104,6 +108,38 @@ cargo run -- watch --interval 60    # in minutes
 
 It only runs while the program is open and the computer awake.
 
+## Environment variables
+
+They can be set in `.env`.
+
+| Variable | Default | Role |
+|---|---|---|
+| `AZURE_CLIENT_ID` | required | Application registered with Microsoft |
+| `RURTER_INTERVAL` | `1440` | Minutes between two runs of `watch` |
+| `RURTER_LIMIT` | `500` | Emails read by each run of `watch` |
+| `RURTER_DATA_DIR` | see "Local data" | Session and history. Set by the Docker image |
+| `TZ` | `Europe/Paris` | Time zone, for Docker |
+| `RURTER_LOGIN_PORT` | `0` (any) | Port receiving the sign-in. Set by the Docker image |
+| `RURTER_LOGIN_BIND` | `127.0.0.1` | Interface of that port. Set by the Docker image |
+
+## Docker
+
+Docker runs `watch` in the background. You still need the `.env` file described above.
+
+```bash
+mkdir -p config                      # put your rules.toml in it
+docker compose build
+docker compose run --rm -p 127.0.0.1:8765:8765 rurter login
+docker compose up -d
+docker compose logs -f
+```
+
+At login, open the printed address in your browser.
+
+Other commands run the same way, for example `docker compose run --rm rurter history` or `... rurter undo`.
+
+The session and the history live in the `rurter-data` volume, apart from those of a local run: do not run both at once. `docker compose down -v` erases them.
+
 ## Local data
 
 The session is stored in an unencrypted file that only you can read:
@@ -140,6 +176,5 @@ cargo fmt --all
 ## Planned
 
 - AI classification for emails matching no rule
-- Docker image
 - Gmail
 - Terminal user interface

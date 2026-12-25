@@ -7,7 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 application = { version = "0.1.0", path = "crates/application" }
 chrono = "0.4.46"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 dirs = "7.0.0"
 domain = { version = "0.1.0", path = "crates/domain" }
 dotenvy = "0.15.7"
