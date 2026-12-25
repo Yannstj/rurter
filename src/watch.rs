@@ -9,6 +9,7 @@ use token_file::FileTokenStore;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{MissedTickBehavior, interval};
 
+use crate::progress::TerminalProgress;
 use crate::{decision_store, mailbox, rules};
 
 const CHECK_EVERY: Duration = Duration::from_secs(60);
@@ -88,7 +89,15 @@ async fn sort_once(
     let mailbox = mailbox(store, user, provider).await?;
     let plan = application::plan_sort(&mailbox, &mailbox, &rules, limit).await?;
     let decisions = decision_store()?;
-    Ok(application::apply_sort(&mailbox, &decisions, user, provider, plan).await)
+    Ok(application::apply_sort(
+        &mailbox,
+        &decisions,
+        user,
+        provider,
+        plan,
+        &TerminalProgress,
+    )
+    .await)
 }
 
 fn is_session_lost(error: &anyhow::Error) -> bool {

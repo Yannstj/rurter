@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    DecisionStore, MailOrganizer, MoveOutcome, Provider, SortError, StoreError, Target, UserId,
+    DecisionStore, MailOrganizer, MoveOutcome, Progress, Provider, SortError, Step, StoreError,
+    Target, UserId,
 };
 
 #[derive(Default)]
@@ -18,6 +19,7 @@ pub async fn undo_last_sort(
     decisions: &impl DecisionStore,
     user: &UserId,
     provider: Provider,
+    progress: &dyn Progress,
 ) -> Result<UndoReport, StoreError> {
     let mut report = UndoReport::default();
 
@@ -36,7 +38,9 @@ pub async fn undo_last_sort(
         }
     };
 
-    for decision in run {
+    let total = run.len();
+    for (index, decision) in run.into_iter().enumerate() {
+        progress.advance(Step::Moving, index + 1, total);
         let folder = folders
             .get(&decision.destination.to_lowercase())
             .map(String::as_str);
@@ -64,6 +68,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::NoProgress;
     use crate::{Decision, Folder, MailError, Source};
 
     struct FakeOrganizer;
@@ -140,6 +145,7 @@ mod tests {
             &decisions,
             &UserId::local(),
             Provider::Outlook,
+            &NoProgress,
         )
         .await
         .unwrap();

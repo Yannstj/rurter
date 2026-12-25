@@ -3,6 +3,7 @@ mod decision;
 mod inbox;
 mod login;
 mod ports;
+mod progress;
 mod senders;
 mod sort;
 mod token;
@@ -17,6 +18,7 @@ pub use ports::{
     AuthError, Authenticator, DecisionStore, Folder, MailError, MailOrganizer, MailProvider,
     MoveOutcome, StoreError, Target, TokenStore,
 };
+pub use progress::{NoProgress, Progress, Step};
 pub use senders::{SenderCount, top_senders};
 pub use sort::{Destination, SortError, SortGroup, SortPlan, SortReport, apply_sort, plan_sort};
 pub use token::{Provider, Token};

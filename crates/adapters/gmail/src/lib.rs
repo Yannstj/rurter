@@ -1,6 +1,9 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use application::{Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, Target};
+use application::{
+    Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, NoProgress, Progress, Step, Target,
+};
 use domain::Email;
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
@@ -17,6 +20,8 @@ pub struct GmailMailbox {
     http: reqwest::Client,
     /// Première attente quand Google demande de ralentir, doublée à chaque essai.
     backoff: Duration,
+    // `Arc<dyn …>` : n'importe quel affichage, partagé sans être copié.
+    progress: Arc<dyn Progress>,
 }
 
 #[derive(Deserialize)]
@@ -97,7 +102,13 @@ impl GmailMailbox {
             access_token,
             http: reqwest::Client::new(),
             backoff: Duration::from_secs(1),
+            progress: Arc::new(NoProgress),
         }
+    }
+
+    pub fn reporting(mut self, progress: Arc<dyn Progress>) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Envoie la requête, en patientant si Google demande de ralentir.
@@ -182,8 +193,10 @@ impl MailProvider for GmailMailbox {
 
         // La liste ne donne que des identifiants : chaque mail demande une requête.
         let mut emails = Vec::with_capacity(ids.len());
-        for id in ids {
+        let total = ids.len();
+        for (index, id) in ids.into_iter().enumerate() {
             emails.extend(self.message(&id).await?);
+            self.progress.advance(Step::Reading, index + 1, total);
         }
         Ok(emails)
     }

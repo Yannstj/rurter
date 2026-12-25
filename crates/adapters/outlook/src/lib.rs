@@ -1,6 +1,9 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use application::{Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, Target};
+use application::{
+    Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, NoProgress, Progress, Step, Target,
+};
 use domain::Email;
 use reqwest::header::RETRY_AFTER;
 use reqwest::{RequestBuilder, Response, StatusCode};
@@ -16,6 +19,7 @@ pub struct OutlookMailbox {
     base_url: String,
     access_token: String,
     http: reqwest::Client,
+    progress: Arc<dyn Progress>,
 }
 
 // `<T>` : la même structure sert pour les pages de mails et de dossiers.
@@ -85,7 +89,13 @@ impl OutlookMailbox {
             base_url,
             access_token,
             http: reqwest::Client::new(),
+            progress: Arc::new(NoProgress),
         }
+    }
+
+    pub fn reporting(mut self, progress: Arc<dyn Progress>) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Envoie la requête, en patientant si Microsoft demande de ralentir (429).
@@ -143,6 +153,11 @@ impl MailProvider for OutlookMailbox {
             let page: Page<Message> = self.read(self.http.get(url)).await?;
             emails.extend(page.value.into_iter().map(Email::from));
             next = page.next_link.filter(|_| emails.len() < limit);
+
+            // Tant qu'il reste des pages, on vise la limite ; à la fin, le nombre réel.
+            let done = emails.len().min(limit);
+            let total = if next.is_some() { limit } else { done };
+            self.progress.advance(Step::Reading, done, total);
         }
         emails.truncate(limit);
         Ok(emails)

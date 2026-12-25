@@ -5,8 +5,8 @@ use domain::{Category, Email, RuleSet};
 use thiserror::Error;
 
 use crate::{
-    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome, Provider, Source,
-    StoreError, Target, UserId,
+    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome, Progress,
+    Provider, Source, Step, StoreError, Target, UserId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,12 +108,15 @@ pub async fn apply_sort(
     user: &UserId,
     provider: Provider,
     plan: SortPlan,
+    progress: &dyn Progress,
 ) -> SortReport {
     let mut report = SortReport::default();
     let run_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64);
 
+    let total = plan.groups.iter().map(|group| group.emails.len()).sum();
+    let mut done = 0;
     for group in plan.groups {
         let folder_id = match (&group.destination, group.folder_id) {
             (Destination::Folder(name), None) => match organizer.create_folder(name).await {
@@ -131,6 +134,9 @@ pub async fn apply_sort(
             Destination::Folder(name) => name,
         };
         for email in group.emails {
+            // Compté avant l'essai : un échec fait aussi avancer le compteur.
+            done += 1;
+            progress.advance(Step::Moving, done, total);
             let target = folder_id.as_deref().map_or(Target::Junk, Target::Folder);
             match organizer.move_email(&email.id, target).await {
                 Ok(MoveOutcome::Moved) => {}
@@ -170,6 +176,7 @@ mod tests {
 
     use super::*;
     use crate::Folder;
+    use crate::NoProgress;
 
     #[derive(Default)]
     struct FakeDecisions(Mutex<Vec<Decision>>);
@@ -289,6 +296,7 @@ mod tests {
             &UserId::local(),
             Provider::Outlook,
             plan,
+            &NoProgress,
         )
         .await;
 

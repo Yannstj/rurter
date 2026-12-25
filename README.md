@@ -206,6 +206,10 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
+## Privacy
+
+`rurter` runs on your machine and sends your data nowhere else than to your mail provider. See the [privacy policy](PRIVACY.md).
+
 ## Planned
 
 - AI classification for emails matching no rule

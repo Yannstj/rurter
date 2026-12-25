@@ -1,10 +1,12 @@
 mod mail;
+mod progress;
 mod rules;
 mod watch;
 
 use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -15,6 +17,7 @@ use gmail::GmailMailbox;
 use mail::AnyMailbox;
 use oauth::OAuthAuthenticator;
 use outlook::OutlookMailbox;
+use progress::TerminalProgress;
 use store_sqlite::SqliteDecisionStore;
 use token_file::FileTokenStore;
 
@@ -218,7 +221,15 @@ async fn sort(
 
     // Ouverte avant de déplacer : si la base est inutilisable, rien n'est touché.
     let decisions = decision_store()?;
-    let report = application::apply_sort(&mailbox, &decisions, user, provider, plan).await;
+    let report = application::apply_sort(
+        &mailbox,
+        &decisions,
+        user,
+        provider,
+        plan,
+        &TerminalProgress,
+    )
+    .await;
     println!("\n{} mails déplacés.", report.moved);
     if let Some(error) = report.errors.first() {
         anyhow::bail!("{} échecs, le premier : {error}", report.errors.len());
@@ -269,7 +280,9 @@ async fn undo(
     }
 
     let mailbox = mailbox(store, user, provider).await?;
-    let report = application::undo_last_sort(&mailbox, &decisions, user, provider).await?;
+    let report =
+        application::undo_last_sort(&mailbox, &decisions, user, provider, &TerminalProgress)
+            .await?;
     println!(
         "{} mails remis dans la boîte de réception.",
         report.restored
@@ -312,9 +325,10 @@ fn print_plan(plan: &SortPlan, detailed: bool) {
 
 async fn mailbox(store: &FileTokenStore, user: &UserId, provider: Provider) -> Result<AnyMailbox> {
     let token = application::access_token(&authenticator(provider)?, store, user, provider).await?;
+    let progress = Arc::new(TerminalProgress);
     Ok(match provider {
-        Provider::Outlook => AnyMailbox::Outlook(OutlookMailbox::new(token)),
-        Provider::Gmail => AnyMailbox::Gmail(GmailMailbox::new(token)),
+        Provider::Outlook => AnyMailbox::Outlook(OutlookMailbox::new(token).reporting(progress)),
+        Provider::Gmail => AnyMailbox::Gmail(GmailMailbox::new(token).reporting(progress)),
     })
 }
 
