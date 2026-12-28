@@ -25,6 +25,7 @@ use outlook::OutlookMailbox;
 use progress::TerminalProgress;
 use store_sqlite::{SqliteDecisionStore, SqliteEmailCache};
 use token_file::FileTokenStore;
+use watch::Scope;
 
 #[derive(Parser)]
 #[command(about = "Trieur de mails")]
@@ -112,6 +113,9 @@ enum Command {
         /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
         #[arg(long)]
         rules: Option<PathBuf>,
+        /// Trier tous les comptes connectés, chacun avec ses règles
+        #[arg(long, conflicts_with = "rules")]
+        all_accounts: bool,
     },
     /// Parcourir à l'écran ce que le tri ferait, puis trier ou annuler
     Tui {
@@ -187,10 +191,23 @@ async fn main() -> Result<()> {
             interval,
             limit,
             rules,
+            all_accounts,
         } => {
             let minutes = Duration::from_secs(interval * 60);
-            let rules = rules_for(rules)?;
-            watch::run(&store, &user, &account, minutes, limit, &rules).await?
+            if all_accounts {
+                anyhow::ensure!(
+                    !explicit,
+                    "--all-accounts ne va pas avec --account ni --mailbox"
+                );
+                watch::run(&store, &user, Scope::All, minutes, limit).await?
+            } else {
+                let rules = rules_for(rules)?;
+                let scope = Scope::One {
+                    account: &account,
+                    rules: &rules,
+                };
+                watch::run(&store, &user, scope, minutes, limit).await?
+            }
         }
     }
     Ok(())

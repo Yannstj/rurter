@@ -2,7 +2,7 @@ use std::path::Path;
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use application::{AccessError, Account, SortReport, UserId};
 use chrono::Local;
 use token_file::FileTokenStore;
@@ -10,18 +10,29 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::progress::TerminalProgress;
-use crate::{decision_store, mailbox, rules};
+use crate::{decision_store, mailbox, rules, rules_path};
 
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(15 * 60);
 
+/// Ce que `watch` trie à chaque passage.
+// `'a` : on prête le compte et le chemin, `Scope` ne peut pas vivre plus longtemps qu'eux.
+#[derive(Clone, Copy)]
+pub enum Scope<'a> {
+    One {
+        account: &'a Account,
+        rules: &'a Path,
+    },
+    /// Tous les comptes connectés qui ont un fichier de règles.
+    All,
+}
+
 pub async fn run(
     store: &FileTokenStore,
     user: &UserId,
-    account: &Account,
+    scope: Scope<'_>,
     period: Duration,
     limit: usize,
-    rules: &Path,
 ) -> Result<()> {
     // `docker stop` envoie SIGTERM, le clavier envoie Ctrl+C.
     let mut terminate = signal(SignalKind::terminate())?;
@@ -51,17 +62,27 @@ pub async fn run(
             continue;
         }
 
-        let time = Local::now().format("%d/%m/%Y %H:%M");
-        let delay = match sort_once(store, user, account, limit, rules).await {
-            Ok(report) => {
-                println!("{time}  {}", summary(&report));
-                period
+        let time = Local::now().format("%d/%m/%Y %H:%M").to_string();
+        let complete = match scope {
+            Scope::One { account, rules } => {
+                match sort_once(store, user, account, limit, rules).await {
+                    Ok(report) => {
+                        println!("{time}  {}", summary(&report));
+                        true
+                    }
+                    Err(error) if is_session_lost(&error) => return Err(error),
+                    Err(error) => {
+                        eprintln!("{time}  tri impossible : {error:#}");
+                        false
+                    }
+                }
             }
-            Err(error) if is_session_lost(&error) => return Err(error),
-            Err(error) => {
-                eprintln!("{time}  tri impossible : {error:#}");
-                period.min(RETRY_AFTER_FAILURE)
-            }
+            Scope::All => sort_all(store, user, limit, &time).await?,
+        };
+        let delay = if complete {
+            period
+        } else {
+            period.min(RETRY_AFTER_FAILURE)
         };
         due = SystemTime::now() + delay;
     }
@@ -76,6 +97,35 @@ fn readable(period: Duration) -> String {
     } else {
         format!("{minutes} min")
     }
+}
+
+/// `false` : un compte a échoué, il faudra réessayer sans attendre le prochain tri.
+async fn sort_all(store: &FileTokenStore, user: &UserId, limit: usize, time: &str) -> Result<bool> {
+    // Relus à chaque passage : un compte connecté entre-temps est pris sans redémarrer.
+    let accounts = store.accounts(user)?;
+    if accounts.is_empty() {
+        bail!("aucun compte connecté, utilise d'abord `login`");
+    }
+
+    let mut complete = true;
+    for account in &accounts {
+        let name = account.name();
+        let rules = rules_path(None, account)?;
+        if !rules.exists() {
+            println!("{time}  {name} : pas de règles, ignoré");
+            continue;
+        }
+        match sort_once(store, user, account, limit, &rules).await {
+            Ok(report) => println!("{time}  {name} : {}", summary(&report)),
+            // Réessayer n'y changerait rien, et les autres comptes continuent.
+            Err(error) if is_session_lost(&error) => eprintln!("{time}  {name} : {error:#}"),
+            Err(error) => {
+                eprintln!("{time}  {name} : tri impossible : {error:#}");
+                complete = false;
+            }
+        }
+    }
+    Ok(complete)
 }
 
 async fn sort_once(

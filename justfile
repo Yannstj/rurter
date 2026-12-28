@@ -60,11 +60,11 @@ docker-login *args:
 # Lancer le tri en arrière-plan
 up:
     mkdir -p config
-    docker compose up -d --build
+    docker compose up -d --build --remove-orphans
 
 # Arrêter (session et historique conservés)
 down:
-    docker compose down
+    docker compose down --remove-orphans
 
 # Suivre ce que fait le conteneur
 logs:

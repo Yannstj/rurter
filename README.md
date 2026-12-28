@@ -61,7 +61,7 @@ Google warns that the app is not verified, since it is your own: continue throug
 
 With Gmail, folders are labels: a sorted email gets the label and leaves the inbox.
 
-For Docker, sign in with `just docker-login --mailbox gmail`, then add `COMPOSE_PROFILES=gmail` to `.env` so that `up` also sorts Gmail.
+For Docker, sign in with `just docker-login --mailbox gmail`.
 
 ## Commands
 
@@ -109,7 +109,7 @@ rurter senders --account news
 rurter sort --account news
 ```
 
-Names use letters, digits and hyphens. Without `--account`, the account is named after its provider (`outlook` or `gmail`). Rules, history and `undo` are separate for each account. Docker only sorts the two default accounts for now.
+Names use letters, digits and hyphens. Without `--account`, the account is named after its provider (`outlook` or `gmail`). Rules, history and `undo` are separate for each account.
 
 ## Rules
 
@@ -147,9 +147,12 @@ No email is ever deleted. `undo` brings back the last sort; run it again for the
 ```bash
 cargo run -- watch                  # every 24 hours
 cargo run -- watch --interval 60    # in minutes
+cargo run -- watch --all-accounts   # every connected account
 ```
 
-`watch` reads the latest 500 emails of the inbox (`--limit`). It sorts at once, then at every interval, until you press `Ctrl+C` or send `SIGTERM`. It finishes the sort in progress before stopping. Rules are read again each time, so you can edit them without restarting. A failed run is reported and retried 15 minutes later; only a lost session stops it.
+With `--all-accounts`, each account is sorted with its own `rules-<account>.toml`, and an account without that file is skipped. A failing account does not stop the others.
+
+`watch` reads the latest 500 emails of the inbox (`--limit`). It sorts at once, then at every interval, until you press `Ctrl+C` or send `SIGTERM`. It finishes the sort in progress before stopping. Rules are read again each time, so you can edit them without restarting. A failed run is reported and retried 15 minutes later. A lost session stops it, except with `--all-accounts`, where it is reported at each run.
 
 It only runs while the program is open and the computer awake.
 
@@ -161,7 +164,6 @@ They can be set in `.env`.
 |---|---|---|
 | `AZURE_CLIENT_ID` | for Outlook | Application registered with Microsoft |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | for Gmail | Application registered with Google |
-| `COMPOSE_PROFILES` | empty | `gmail` to also sort Gmail with Docker |
 | `RURTER_INTERVAL` | `1440` | Minutes between two runs of `watch` |
 | `RURTER_LIMIT` | `500` | Emails read by each run of `watch` |
 | `RURTER_DATA_DIR` | see "Local data" | Session and history. Set by the Docker image |
@@ -171,7 +173,7 @@ They can be set in `.env`.
 
 ## Docker
 
-Docker runs `watch` in the background. You still need the `.env` file described above.
+Docker runs `watch --all-accounts` in the background. You still need the `.env` file described above. Sign in once for each account, for example `just docker-login --account news --mailbox gmail`.
 
 ```bash
 mkdir -p config                      # put your rules-outlook.toml in it

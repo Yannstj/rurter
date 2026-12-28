@@ -1,6 +1,7 @@
 services:
-  rurter: &rurter
+  rurter:
     build: .
+    command: ["watch", "--all-accounts"]
     env_file: .env
     environment:
       TZ: ${TZ:-Europe/Paris}
@@ -10,14 +11,8 @@ services:
     # Sans lui, Ctrl+C est ignoré par le premier processus d'un conteneur.
     init: true
     # Laisse finir le tri en cours avant de couper.
-    stop_grace_period: 2m
+    stop_grace_period: 5m
     restart: unless-stopped
-
-  # Démarre seulement avec `COMPOSE_PROFILES=gmail` dans `.env`.
-  rurter-gmail:
-    <<: *rurter
-    command: ["watch", "--mailbox", "gmail"]
-    profiles: [gmail]
 
 volumes:
   rurter-data:
