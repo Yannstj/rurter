@@ -1,29 +1,116 @@
+use application::{Account, Provider};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, List, Paragraph};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 
 use super::app::{App, Pane};
+use super::labels::Labels;
 use crate::printable;
 
-const HELP: &str =
-    " ↑↓ naviguer   → mails   ← dossiers   q quitter   * dossier à créer   (lecture seule)";
+const BANNER: &str = r"
+   ____  _   _ ____ _____ _____ ____
+  |  _ \| | | |  _ \_   _| ____|  _ \
+  | |_) | | | | |_) || | |  _| | |_) |
+  |  _ <| |_| |  _ < | | | |___|  _ <
+  |_| \_\\___/|_| \_\|_| |_____|_| \_\
+";
 
-pub fn draw(frame: &mut Frame, app: &mut App) {
-    let [main, help] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+/// Au-delà, sur un grand écran, les yeux se perdent.
+const MAX_WIDTH: u16 = 180;
+const MAX_HEIGHT: u16 = 50;
+
+const HOME_HELP: &str = " ↑↓ choisir   Entrée ouvrir   q quitter";
+const FOLDERS_HELP: &str =
+    " ↑↓ naviguer   → mails   ← dossiers   Échap accueil   q quitter   * à créer   (lecture seule)";
+
+pub fn home(
+    frame: &mut Frame,
+    accounts: &[Account],
+    labels: &Labels,
+    cursor: &mut ListState,
+    failure: Option<&str>,
+) {
+    let [body, help] = with_help(canvas(frame));
+    // Une ligne par compte, plus le cadre.
+    let height = accounts.len().max(1) as u16 + 2;
+    let [banner, choice, error] = Layout::vertical([
+        Constraint::Length(7),
+        Constraint::Length(height),
+        Constraint::Length(3),
+    ])
+    .flex(Flex::Center)
+    .areas(body);
+    let banner = banner.centered_horizontally(Constraint::Length(42));
+    let choice = choice.centered_horizontally(Constraint::Length(84));
+    let error = error.centered_horizontally(Constraint::Length(84));
+
+    let yellow = Style::new().fg(Color::Yellow);
+    frame.render_widget(Paragraph::new(BANNER).style(yellow), banner);
+
+    if accounts.is_empty() {
+        let hint = "  Aucun compte. Connecte-en un : rurter login --mailbox gmail --account perso";
+        frame.render_widget(Paragraph::new(hint), choice);
+    } else {
+        // Une `Line` faite de plusieurs `Span` : chaque morceau a sa couleur.
+        let lines = accounts.iter().map(|account| {
+            let color = match account.provider() {
+                Provider::Outlook => Color::Blue,
+                Provider::Gmail => Color::Green,
+            };
+            Line::from(vec![
+                Span::raw(format!("{:<16}", labels.of(account))),
+                Span::styled(account.provider().name(), Style::new().fg(color)),
+            ])
+        });
+        let list = list(lines, "Choisis une boîte mail".to_owned(), true);
+        frame.render_stateful_widget(list, choice, cursor);
+    }
+
+    if let Some(failure) = failure {
+        let text = Paragraph::new(printable(failure))
+            .style(Style::new().fg(Color::Red))
+            .wrap(Wrap { trim: true });
+        frame.render_widget(text, error);
+    }
+    frame.render_widget(Paragraph::new(HOME_HELP), help);
+}
+
+pub fn loading(frame: &mut Frame, account: &str, done: usize, total: usize) {
+    let [body, help] = with_help(canvas(frame));
+    let bar = body.centered(Constraint::Length(100), Constraint::Length(3));
+
+    // Le total n'est connu qu'après la connexion et la liste des mails.
+    let (ratio, label) = if total == 0 {
+        (0.0, "connexion…".to_owned())
+    } else {
+        let ratio = (done as f64 / total as f64).min(1.0);
+        (ratio, format!("{done}/{total}"))
+    };
+    let gauge = Gauge::default()
+        .block(Block::bordered().title(format!("{account} : lecture des mails")))
+        .gauge_style(Style::new().fg(Color::Yellow))
+        .ratio(ratio)
+        .label(label);
+    frame.render_widget(gauge, bar);
+    frame.render_widget(Paragraph::new(" Échap accueil   q quitter"), help);
+}
+
+pub fn folders(frame: &mut Frame, app: &mut App) {
+    let [main, help] = with_help(canvas(frame));
     let [left, right] =
         Layout::horizontal([Constraint::Length(32), Constraint::Min(0)]).areas(main);
 
-    let folders: Vec<String> = (0..app.section_count())
+    let names: Vec<String> = (0..app.section_count())
         .map(|index| {
             let (name, emails) = app.section(index);
             let new = if app.is_new_folder(name) { " *" } else { "" };
             format!("{name} ({}){new}", emails.len())
         })
         .collect();
-    let list = list(folders, app.account.clone(), app.focus == Pane::Folders);
-    frame.render_stateful_widget(list, left, &mut app.folders);
+    let widget = list(names, app.account.clone(), app.focus == Pane::Folders);
+    frame.render_stateful_widget(widget, left, &mut app.folders);
 
     let (name, emails) = app.section(app.selected_section());
     let title = format!("{name} : {} mails", emails.len());
@@ -37,14 +124,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             )
         })
         .collect();
-    let list = self::list(lines, title, app.focus == Pane::Emails);
-    frame.render_stateful_widget(list, right, &mut app.emails);
+    let widget = list(lines, title, app.focus == Pane::Emails);
+    frame.render_stateful_widget(widget, right, &mut app.emails);
 
-    frame.render_widget(Paragraph::new(HELP), help);
+    frame.render_widget(Paragraph::new(FOLDERS_HELP), help);
+}
+
+/// Dessine le cadre de l'application, centré, et rend la place disponible dedans.
+fn canvas(frame: &mut Frame) -> Rect {
+    let area = frame.area().centered(
+        Constraint::Length(MAX_WIDTH),
+        Constraint::Length(MAX_HEIGHT),
+    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" rurter ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
+}
+
+/// L'écran, et sa dernière ligne réservée à l'aide.
+fn with_help(area: Rect) -> [Rect; 2] {
+    Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area)
 }
 
 /// Une liste encadrée ; le cadre jaune montre celle que le clavier pilote.
-fn list(items: Vec<String>, title: String, focused: bool) -> List<'static> {
+fn list<'a>(
+    items: impl IntoIterator<Item = impl Into<ListItem<'a>>>,
+    title: String,
+    focused: bool,
+) -> List<'a> {
     let border = if focused {
         Style::new().fg(Color::Yellow)
     } else {

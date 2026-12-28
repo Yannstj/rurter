@@ -27,6 +27,37 @@ impl FileTokenStore {
         Self { root }
     }
 
+    /// Les comptes connectés, par ordre alphabétique.
+    pub fn accounts(&self, user: &UserId) -> Result<Vec<Account>, StoreError> {
+        let directory = self.root.join("tokens").join(user.as_str());
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(store_error(error)),
+        };
+
+        let mut accounts = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(store_error)?.path();
+            // Les fichiers `.tmp` d'une écriture interrompue ne sont pas des comptes.
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            let Some(name) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| AccountName::new(stem).ok())
+            else {
+                continue;
+            };
+            if let Some(provider) = self.provider_of(user, &name)? {
+                accounts.extend(Account::new(name, provider).ok());
+            }
+        }
+        accounts.sort_by(|a, b| a.name().cmp(b.name()));
+        Ok(accounts)
+    }
+
     fn path(&self, user: &UserId, account: &str) -> PathBuf {
         let name = format!("{account}.json");
         self.root.join("tokens").join(user.as_str()).join(name)
@@ -147,6 +178,26 @@ mod tests {
             store.provider_of(&user, &name).unwrap(),
             Some(Provider::Gmail)
         );
+    }
+
+    #[test]
+    fn lists_the_connected_accounts_by_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FileTokenStore::new(directory.path().to_owned());
+        let user = UserId::local();
+        assert!(store.accounts(&user).unwrap().is_empty());
+
+        let old = br#"{"access_token":"a","refresh_token":null,"expires_at":null}"#;
+        store.write(store.path(&user, "outlook"), old).unwrap();
+        store.write(store.path(&user, "gmail"), old).unwrap();
+
+        let names: Vec<String> = store
+            .accounts(&user)
+            .unwrap()
+            .iter()
+            .map(|account| account.name().to_owned())
+            .collect();
+        assert_eq!(names, ["gmail", "outlook"]);
     }
 
     #[test]

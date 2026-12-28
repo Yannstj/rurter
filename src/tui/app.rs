@@ -13,6 +13,14 @@ pub enum Pane {
     Emails,
 }
 
+/// Ce que la boucle doit faire après une touche.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Stay,
+    Back,
+    Quit,
+}
+
 /// Ce que l'écran affiche et où se trouve le curseur.
 pub struct App {
     pub account: String,
@@ -54,10 +62,11 @@ impl App {
         self.plan.folders_to_create.iter().any(|new| new == name)
     }
 
-    /// `false` quand il faut quitter.
-    pub fn handle(&mut self, key: KeyCode) -> bool {
+    pub fn handle(&mut self, key: KeyCode) -> Action {
         match key {
-            KeyCode::Char('q') => return false,
+            KeyCode::Char('q') => return Action::Quit,
+            // Depuis les mails, Échap revient d'abord aux dossiers.
+            KeyCode::Esc if self.focus == Pane::Folders => return Action::Back,
             KeyCode::Up | KeyCode::Char('k') => self.scroll(-1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll(1),
             KeyCode::PageUp => self.scroll(-PAGE),
@@ -66,7 +75,7 @@ impl App {
             KeyCode::Left | KeyCode::Esc => self.focus = Pane::Folders,
             _ => {}
         }
-        true
+        Action::Stay
     }
 
     fn scroll(&mut self, delta: isize) {
@@ -129,10 +138,12 @@ mod tests {
     }
 
     #[test]
-    fn only_q_quits() {
+    fn escape_goes_back_one_level_at_a_time() {
         let mut app = app();
+        app.handle(KeyCode::Right);
 
-        assert!(app.handle(KeyCode::Esc));
-        assert!(!app.handle(KeyCode::Char('q')));
+        assert_eq!(app.handle(KeyCode::Esc), Action::Stay);
+        assert_eq!(app.handle(KeyCode::Esc), Action::Back);
+        assert_eq!(app.handle(KeyCode::Char('q')), Action::Quit);
     }
 }

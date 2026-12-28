@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use application::{
-    Account, AccountName, Decision, DecisionStore, Destination, ListedEmail, Provider, SortPlan,
-    TokenStore, UserId,
+    Account, AccountName, Decision, DecisionStore, Destination, ListedEmail, Progress, Provider,
+    SortPlan, TokenStore, UserId,
 };
 use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -35,9 +35,13 @@ struct Cli {
     /// Nom du compte, pour en avoir plusieurs chez un même fournisseur
     #[arg(long, global = true)]
     account: Option<String>,
+    /// Sans commande, l'interface plein écran s'ouvre
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
+
+/// Mails lus par l'interface quand `--limit` n'est pas précisé.
+const TUI_LIMIT: usize = 1000;
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Mailbox {
@@ -109,7 +113,7 @@ enum Command {
     },
     /// Parcourir à l'écran ce que le tri ferait, sans rien modifier
     Tui {
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, default_value_t = TUI_LIMIT)]
         limit: usize,
         /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
         #[arg(long)]
@@ -136,10 +140,16 @@ async fn main() -> Result<()> {
 
     let store = FileTokenStore::new(data_dir()?);
     let user = UserId::local();
+    let explicit = cli.account.is_some() || cli.mailbox.is_some();
     let account = resolve_account(&store, &user, cli.account, cli.mailbox)?;
     let rules_for = |chosen| rules_path(chosen, &account);
+    // L'interface n'ouvre directement une boîte que si on l'a désignée.
+    let opened = explicit.then(|| account.clone());
 
-    match cli.command {
+    let Some(command) = cli.command else {
+        return tui::run(&store, &user, opened, TUI_LIMIT, None).await;
+    };
+    match command {
         Command::Login { port, bind } => {
             let authenticator =
                 authenticator(account.provider())?.listen_on(SocketAddr::new(bind, port));
@@ -158,9 +168,7 @@ async fn main() -> Result<()> {
         }
         Command::History { limit } => history(&user, &account, limit)?,
         Command::Undo { dry_run } => undo(&store, &user, &account, dry_run).await?,
-        Command::Tui { limit, rules } => {
-            tui::run(&store, &user, &account, limit, &rules_for(rules)?).await?
-        }
+        Command::Tui { limit, rules } => tui::run(&store, &user, opened, limit, rules).await?,
         Command::Sort {
             limit,
             rules,
@@ -372,9 +380,17 @@ fn destination_name(destination: &Destination) -> &str {
 }
 
 async fn mailbox(store: &FileTokenStore, user: &UserId, account: &Account) -> Result<AnyMailbox> {
+    mailbox_reporting(store, user, account, Arc::new(TerminalProgress)).await
+}
+
+async fn mailbox_reporting(
+    store: &FileTokenStore,
+    user: &UserId,
+    account: &Account,
+    progress: Arc<dyn Progress>,
+) -> Result<AnyMailbox> {
     let provider = account.provider();
     let token = application::access_token(&authenticator(provider)?, store, user, account).await?;
-    let progress = Arc::new(TerminalProgress);
     Ok(match provider {
         Provider::Outlook => AnyMailbox::Outlook(OutlookMailbox::new(token).reporting(progress)),
         Provider::Gmail => AnyMailbox::Gmail(GmailMailbox::new(token).reporting(progress)),
@@ -442,9 +458,13 @@ fn rules_path(chosen: Option<PathBuf>, account: &Account) -> Result<PathBuf> {
     if let Some(path) = chosen {
         return Ok(path);
     }
-    let name = format!("rules-{}.toml", account.name());
+    personal_file(&format!("rules-{}.toml", account.name()))
+}
+
+/// Un fichier de réglages : ici, dans `config/`, ou sinon dans le dossier de configuration.
+fn personal_file(name: &str) -> Result<PathBuf> {
     // `config/` est le dossier partagé avec le conteneur Docker.
-    for local in [PathBuf::from(&name), Path::new("config").join(&name)] {
+    for local in [PathBuf::from(name), Path::new("config").join(name)] {
         if local.exists() {
             return Ok(local);
         }

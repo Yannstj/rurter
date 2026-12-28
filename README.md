@@ -78,6 +78,8 @@ For Docker, sign in with `just docker-login --mailbox gmail`, then add `COMPOSE_
 | `sort` | Creates the folders and moves the emails, **without asking** | Yes |
 | `watch` | Runs `sort` again and again, every 24 hours | Yes |
 
+Without any command, `cargo run` opens a full-screen interface to pick a connected mailbox and browse what a sort would do. It only reads. To show your own names there, write them in `labels.toml`, next to the rules, one per account: `news = "Newsletters"`.
+
 Run each one with `cargo run -- <command>`. Use `--help` to see its options, such as `--limit` for the number of emails read.
 
 The command output is in French for now.
