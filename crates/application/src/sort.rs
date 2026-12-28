@@ -25,7 +25,8 @@ pub struct SortGroup {
 pub struct SortPlan {
     pub groups: Vec<SortGroup>,
     pub folders_to_create: Vec<String>,
-    pub unmatched: usize,
+    /// Les mails sans règle, laissés en place.
+    pub unmatched: Vec<Email>,
 }
 
 #[derive(Debug, Error)]
@@ -59,10 +60,10 @@ pub async fn plan_sort(
 
     // La clé en minuscules évite de créer à la fois « Voyage » et « voyage ».
     let mut groups: BTreeMap<String, SortGroup> = BTreeMap::new();
-    let mut unmatched = 0;
+    let mut unmatched = Vec::new();
     for email in emails {
         let Some(category) = rules.classify(&email) else {
-            unmatched += 1;
+            unmatched.push(email);
             continue;
         };
         let key = category.0.to_lowercase();
@@ -279,7 +280,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(plan.folders_to_create, ["Jeux"]);
-        assert_eq!(plan.unmatched, 1);
+        assert_eq!(plan.unmatched.len(), 1);
         assert!(organizer.actions.lock().unwrap().is_empty());
     }
 

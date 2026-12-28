@@ -17,6 +17,10 @@ senders *args:
 dry-run *args:
     cargo run -q -- sort --dry-run {{args}}
 
+# Parcourir le plan de tri à l'écran (lecture seule)
+tui *args:
+    cargo run -q -- tui {{args}}
+
 # Ranger les mails (déplace sans confirmation)
 sort *args:
     cargo run -q -- sort {{args}}

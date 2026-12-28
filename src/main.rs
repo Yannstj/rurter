@@ -1,6 +1,7 @@
 mod mail;
 mod progress;
 mod rules;
+mod tui;
 mod watch;
 
 use std::collections::BTreeMap;
@@ -106,6 +107,14 @@ enum Command {
         #[arg(long)]
         rules: Option<PathBuf>,
     },
+    /// Parcourir à l'écran ce que le tri ferait, sans rien modifier
+    Tui {
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+        /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
+        #[arg(long)]
+        rules: Option<PathBuf>,
+    },
     /// Ranger les mails de la boîte de réception dans des dossiers
     Sort {
         #[arg(long, default_value_t = 100)]
@@ -149,6 +158,9 @@ async fn main() -> Result<()> {
         }
         Command::History { limit } => history(&user, &account, limit)?,
         Command::Undo { dry_run } => undo(&store, &user, &account, dry_run).await?,
+        Command::Tui { limit, rules } => {
+            tui::run(&store, &user, &account, limit, &rules_for(rules)?).await?
+        }
         Command::Sort {
             limit,
             rules,
@@ -328,7 +340,7 @@ fn print_plan(plan: &SortPlan, detailed: bool) {
     if detailed {
         print_summary(plan);
     }
-    println!("\nSans règle, laissés en place : {}", plan.unmatched);
+    println!("\nSans règle, laissés en place : {}", plan.unmatched.len());
 }
 
 /// Sous le détail, qui peut faire des milliers de lignes : les expéditeurs de chaque dossier.

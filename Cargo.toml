@@ -14,6 +14,7 @@ dotenvy = "0.15.7"
 gmail = { version = "0.1.0", path = "crates/adapters/gmail" }
 oauth = { version = "0.1.0", path = "crates/adapters/oauth" }
 outlook = { version = "0.1.0", path = "crates/adapters/outlook" }
+ratatui = "0.30"
 serde = { version = "1.0.230", features = ["derive"] }
 store-sqlite = { version = "0.1.0", path = "crates/adapters/store-sqlite" }
 token-file = { version = "0.1.0", path = "crates/adapters/token-file" }
