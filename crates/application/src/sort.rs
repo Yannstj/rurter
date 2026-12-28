@@ -5,8 +5,8 @@ use domain::{Category, Email, RuleSet};
 use thiserror::Error;
 
 use crate::{
-    Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome, Progress,
-    Provider, Source, Step, StoreError, Target, UserId,
+    Account, Decision, DecisionStore, MailError, MailOrganizer, MailProvider, MoveOutcome,
+    Progress, Source, Step, StoreError, Target, UserId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +106,7 @@ pub async fn apply_sort(
     organizer: &impl MailOrganizer,
     decisions: &impl DecisionStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     plan: SortPlan,
     progress: &dyn Progress,
 ) -> SortReport {
@@ -150,7 +150,7 @@ pub async fn apply_sort(
 
             // Noté mail par mail : une interruption ne fait pas perdre ce qui est déjà déplacé.
             let decision = Decision {
-                provider,
+                account: account.name().to_owned(),
                 run_id,
                 email_id: email.id,
                 sender: email.sender,
@@ -176,7 +176,7 @@ mod tests {
 
     use super::*;
     use crate::Folder;
-    use crate::NoProgress;
+    use crate::{NoProgress, Provider};
 
     #[derive(Default)]
     struct FakeDecisions(Mutex<Vec<Decision>>);
@@ -187,11 +187,11 @@ mod tests {
             Ok(())
         }
 
-        fn history(&self, _: &UserId, _: Provider, _: usize) -> Result<Vec<Decision>, StoreError> {
+        fn history(&self, _: &UserId, _: &Account, _: usize) -> Result<Vec<Decision>, StoreError> {
             Ok(self.0.lock().unwrap().clone())
         }
 
-        fn last_run(&self, _: &UserId, _: Provider) -> Result<Vec<Decision>, StoreError> {
+        fn last_run(&self, _: &UserId, _: &Account) -> Result<Vec<Decision>, StoreError> {
             unreachable!("le tri n'annule rien")
         }
 
@@ -208,6 +208,7 @@ mod tests {
                 .map(|sender| Email {
                     id: sender.into(),
                     sender: sender.into(),
+                    sender_name: String::new(),
                     subject: String::new(),
                 })
                 .to_vec())
@@ -294,7 +295,7 @@ mod tests {
             &organizer,
             &decisions,
             &UserId::local(),
-            Provider::Outlook,
+            &Account::default_for(Provider::Outlook),
             plan,
             &NoProgress,
         )

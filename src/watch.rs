@@ -3,7 +3,7 @@ use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
-use application::{AccessError, Provider, SortReport, UserId};
+use application::{AccessError, Account, SortReport, UserId};
 use chrono::Local;
 use token_file::FileTokenStore;
 use tokio::signal::unix::{SignalKind, signal};
@@ -18,7 +18,7 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(15 * 60);
 pub async fn run(
     store: &FileTokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     period: Duration,
     limit: usize,
     rules: &Path,
@@ -52,7 +52,7 @@ pub async fn run(
         }
 
         let time = Local::now().format("%d/%m/%Y %H:%M");
-        let delay = match sort_once(store, user, provider, limit, rules).await {
+        let delay = match sort_once(store, user, account, limit, rules).await {
             Ok(report) => {
                 println!("{time}  {}", summary(&report));
                 period
@@ -81,23 +81,15 @@ fn readable(period: Duration) -> String {
 async fn sort_once(
     store: &FileTokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     limit: usize,
     rules: &Path,
 ) -> Result<SortReport> {
     let rules = rules::load(rules)?;
-    let mailbox = mailbox(store, user, provider).await?;
+    let mailbox = mailbox(store, user, account).await?;
     let plan = application::plan_sort(&mailbox, &mailbox, &rules, limit).await?;
     let decisions = decision_store()?;
-    Ok(application::apply_sort(
-        &mailbox,
-        &decisions,
-        user,
-        provider,
-        plan,
-        &TerminalProgress,
-    )
-    .await)
+    Ok(application::apply_sort(&mailbox, &decisions, user, account, plan, &TerminalProgress).await)
 }
 
 fn is_session_lost(error: &anyhow::Error) -> bool {

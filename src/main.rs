@@ -3,6 +3,7 @@ mod progress;
 mod rules;
 mod watch;
 
+use std::collections::BTreeMap;
 use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use application::{Decision, DecisionStore, Destination, ListedEmail, Provider, SortPlan, UserId};
+use application::{
+    Account, AccountName, Decision, DecisionStore, Destination, ListedEmail, Provider, SortPlan,
+    TokenStore, UserId,
+};
 use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand, ValueEnum};
 use gmail::GmailMailbox;
@@ -24,9 +28,12 @@ use token_file::FileTokenStore;
 #[derive(Parser)]
 #[command(about = "Trieur de mails")]
 struct Cli {
-    /// Boîte concernée
-    #[arg(long, global = true, value_enum, default_value_t = Mailbox::Outlook)]
-    mailbox: Mailbox,
+    /// Fournisseur de la boîte (outlook par défaut)
+    #[arg(long, global = true, value_enum)]
+    mailbox: Option<Mailbox>,
+    /// Nom du compte, pour en avoir plusieurs chez un même fournisseur
+    #[arg(long, global = true)]
+    account: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -61,7 +68,7 @@ enum Command {
     List {
         #[arg(long, default_value_t = 20)]
         limit: usize,
-        /// Par défaut : `rules-<boîte>.toml` ici, dans `config/` ou dans le dossier de configuration
+        /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
         #[arg(long)]
         rules: Option<PathBuf>,
     },
@@ -73,7 +80,7 @@ enum Command {
         /// Nombre d'expéditeurs affichés
         #[arg(long, default_value_t = 30)]
         top: usize,
-        /// Par défaut : `rules-<boîte>.toml` ici, dans `config/` ou dans le dossier de configuration
+        /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
         #[arg(long)]
         rules: Option<PathBuf>,
     },
@@ -95,7 +102,7 @@ enum Command {
         interval: u64,
         #[arg(long, env = "RURTER_LIMIT", default_value_t = 500)]
         limit: usize,
-        /// Par défaut : `rules-<boîte>.toml` ici, dans `config/` ou dans le dossier de configuration
+        /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
         #[arg(long)]
         rules: Option<PathBuf>,
     },
@@ -103,7 +110,7 @@ enum Command {
     Sort {
         #[arg(long, default_value_t = 100)]
         limit: usize,
-        /// Par défaut : `rules-<boîte>.toml` ici, dans `config/` ou dans le dossier de configuration
+        /// Par défaut : `rules-<compte>.toml` ici, dans `config/` ou dans le dossier de configuration
         #[arg(long)]
         rules: Option<PathBuf>,
         /// Montrer ce qui serait fait, sans rien modifier
@@ -120,28 +127,33 @@ async fn main() -> Result<()> {
 
     let store = FileTokenStore::new(data_dir()?);
     let user = UserId::local();
-    let provider = Provider::from(cli.mailbox);
-    let rules_for = |chosen| rules_path(chosen, provider);
+    let account = resolve_account(&store, &user, cli.account, cli.mailbox)?;
+    let rules_for = |chosen| rules_path(chosen, &account);
 
     match cli.command {
         Command::Login { port, bind } => {
-            let authenticator = authenticator(provider)?.listen_on(SocketAddr::new(bind, port));
-            application::login(&authenticator, &store, &user, provider).await?;
-            println!("Connexion enregistrée.");
+            let authenticator =
+                authenticator(account.provider())?.listen_on(SocketAddr::new(bind, port));
+            application::login(&authenticator, &store, &user, &account).await?;
+            println!(
+                "Connexion enregistrée pour le compte « {} ».",
+                account.name()
+            );
+            print_address(&store, &user, &account).await;
         }
         Command::List { limit, rules } => {
-            list(&store, &user, provider, limit, &rules_for(rules)?).await?
+            list(&store, &user, &account, limit, &rules_for(rules)?).await?
         }
         Command::Senders { limit, top, rules } => {
-            senders(&store, &user, provider, limit, top, &rules_for(rules)?).await?
+            senders(&store, &user, &account, limit, top, &rules_for(rules)?).await?
         }
-        Command::History { limit } => history(&user, provider, limit)?,
-        Command::Undo { dry_run } => undo(&store, &user, provider, dry_run).await?,
+        Command::History { limit } => history(&user, &account, limit)?,
+        Command::Undo { dry_run } => undo(&store, &user, &account, dry_run).await?,
         Command::Sort {
             limit,
             rules,
             dry_run,
-        } => sort(&store, &user, provider, limit, &rules_for(rules)?, dry_run).await?,
+        } => sort(&store, &user, &account, limit, &rules_for(rules)?, dry_run).await?,
         Command::Watch {
             interval,
             limit,
@@ -149,7 +161,7 @@ async fn main() -> Result<()> {
         } => {
             let minutes = Duration::from_secs(interval * 60);
             let rules = rules_for(rules)?;
-            watch::run(&store, &user, provider, minutes, limit, &rules).await?
+            watch::run(&store, &user, &account, minutes, limit, &rules).await?
         }
     }
     Ok(())
@@ -158,12 +170,12 @@ async fn main() -> Result<()> {
 async fn list(
     store: &FileTokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     limit: usize,
     rules: &Path,
 ) -> Result<()> {
     let rules = rules::load(rules)?;
-    let mailbox = mailbox(store, user, provider).await?;
+    let mailbox = mailbox(store, user, account).await?;
 
     for ListedEmail { email, category } in application::list_inbox(&mailbox, &rules, limit).await? {
         let category = category.map_or_else(|| "?".to_owned(), |category| category.0);
@@ -179,13 +191,13 @@ async fn list(
 async fn senders(
     store: &FileTokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     limit: usize,
     top: usize,
     rules: &Path,
 ) -> Result<()> {
     let rules = rules::load(rules)?;
-    let mailbox = mailbox(store, user, provider).await?;
+    let mailbox = mailbox(store, user, account).await?;
 
     let senders = application::top_senders(&mailbox, &rules, limit).await?;
     for sender in senders.into_iter().take(top) {
@@ -193,9 +205,10 @@ async fn senders(
             .category
             .map_or_else(|| "?".to_owned(), |category| category.0);
         println!(
-            "{:>5}  {}  [{category}]",
+            "{:>5}  {}  « {} »  [{category}]",
             sender.count,
-            printable(&sender.sender)
+            printable(&sender.sender),
+            printable(&sender.sender_name)
         );
     }
     Ok(())
@@ -204,13 +217,13 @@ async fn senders(
 async fn sort(
     store: &FileTokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     limit: usize,
     rules: &Path,
     dry_run: bool,
 ) -> Result<()> {
     let rules = rules::load(rules)?;
-    let mailbox = mailbox(store, user, provider).await?;
+    let mailbox = mailbox(store, user, account).await?;
     let plan = application::plan_sort(&mailbox, &mailbox, &rules, limit).await?;
 
     print_plan(&plan, dry_run);
@@ -221,15 +234,8 @@ async fn sort(
 
     // Ouverte avant de déplacer : si la base est inutilisable, rien n'est touché.
     let decisions = decision_store()?;
-    let report = application::apply_sort(
-        &mailbox,
-        &decisions,
-        user,
-        provider,
-        plan,
-        &TerminalProgress,
-    )
-    .await;
+    let report =
+        application::apply_sort(&mailbox, &decisions, user, account, plan, &TerminalProgress).await;
     println!("\n{} mails déplacés.", report.moved);
     if let Some(error) = report.errors.first() {
         anyhow::bail!("{} échecs, le premier : {error}", report.errors.len());
@@ -237,7 +243,7 @@ async fn sort(
     Ok(())
 }
 
-fn history(user: &UserId, provider: Provider, limit: usize) -> Result<()> {
+fn history(user: &UserId, account: &Account, limit: usize) -> Result<()> {
     for Decision {
         sender,
         subject,
@@ -245,7 +251,7 @@ fn history(user: &UserId, provider: Provider, limit: usize) -> Result<()> {
         decided_at,
         undone,
         ..
-    } in decision_store()?.history(user, provider, limit)?
+    } in decision_store()?.history(user, account, limit)?
     {
         let status = if undone { " (annulé)" } else { "" };
         println!(
@@ -261,13 +267,13 @@ fn history(user: &UserId, provider: Provider, limit: usize) -> Result<()> {
 async fn undo(
     store: &FileTokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     dry_run: bool,
 ) -> Result<()> {
     let decisions = decision_store()?;
 
     if dry_run {
-        for decision in decisions.last_run(user, provider)? {
+        for decision in decisions.last_run(user, account)? {
             println!(
                 "[{}] {} : {}",
                 decision.destination,
@@ -279,10 +285,9 @@ async fn undo(
         return Ok(());
     }
 
-    let mailbox = mailbox(store, user, provider).await?;
+    let mailbox = mailbox(store, user, account).await?;
     let report =
-        application::undo_last_sort(&mailbox, &decisions, user, provider, &TerminalProgress)
-            .await?;
+        application::undo_last_sort(&mailbox, &decisions, user, account, &TerminalProgress).await?;
     println!(
         "{} mails remis dans la boîte de réception.",
         report.restored
@@ -305,11 +310,11 @@ fn print_plan(plan: &SortPlan, detailed: bool) {
         println!("Dossiers à créer : {}", plan.folders_to_create.join(", "));
     }
     for group in &plan.groups {
-        let name = match &group.destination {
-            Destination::Junk => "Courrier indésirable",
-            Destination::Folder(name) => name,
-        };
-        println!("\n{name} : {} mails", group.emails.len());
+        println!(
+            "\n{} : {} mails",
+            destination_name(&group.destination),
+            group.emails.len()
+        );
         if detailed {
             for email in &group.emails {
                 println!(
@@ -320,16 +325,86 @@ fn print_plan(plan: &SortPlan, detailed: bool) {
             }
         }
     }
+    if detailed {
+        print_summary(plan);
+    }
     println!("\nSans règle, laissés en place : {}", plan.unmatched);
 }
 
-async fn mailbox(store: &FileTokenStore, user: &UserId, provider: Provider) -> Result<AnyMailbox> {
-    let token = application::access_token(&authenticator(provider)?, store, user, provider).await?;
+/// Sous le détail, qui peut faire des milliers de lignes : les expéditeurs de chaque dossier.
+fn print_summary(plan: &SortPlan) {
+    println!("\n=== Résumé ===");
+    for group in &plan.groups {
+        println!(
+            "{} : {} mails",
+            destination_name(&group.destination),
+            group.emails.len()
+        );
+        let mut senders: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for email in &group.emails {
+            *senders
+                .entry((&email.sender_name, &email.sender))
+                .or_default() += 1;
+        }
+        for ((name, address), count) in senders {
+            println!("    {count}  {} <{}>", printable(name), printable(address));
+        }
+    }
+}
+
+fn destination_name(destination: &Destination) -> &str {
+    match destination {
+        Destination::Junk => "Courrier indésirable",
+        Destination::Folder(name) => name,
+    }
+}
+
+async fn mailbox(store: &FileTokenStore, user: &UserId, account: &Account) -> Result<AnyMailbox> {
+    let provider = account.provider();
+    let token = application::access_token(&authenticator(provider)?, store, user, account).await?;
     let progress = Arc::new(TerminalProgress);
     Ok(match provider {
         Provider::Outlook => AnyMailbox::Outlook(OutlookMailbox::new(token).reporting(progress)),
         Provider::Gmail => AnyMailbox::Gmail(GmailMailbox::new(token).reporting(progress)),
     })
+}
+
+/// Sans `--account`, le compte porte le nom de son fournisseur.
+fn resolve_account(
+    store: &FileTokenStore,
+    user: &UserId,
+    name: Option<String>,
+    mailbox: Option<Mailbox>,
+) -> Result<Account> {
+    let chosen = mailbox.map(Provider::from);
+    let Some(name) = name else {
+        return Ok(Account::default_for(chosen.unwrap_or(Provider::Outlook)));
+    };
+    let name = AccountName::new(&name)?;
+    let provider = match (store.provider_of(user, &name)?, chosen) {
+        (Some(known), Some(chosen)) if known != chosen => anyhow::bail!(
+            "le compte « {} » est un compte {}",
+            name.as_str(),
+            known.name()
+        ),
+        (Some(known), _) => known,
+        (None, Some(chosen)) => chosen,
+        (None, None) => anyhow::bail!(
+            "compte « {} » inconnu : connecte-le avec `login` et --mailbox outlook|gmail",
+            name.as_str()
+        ),
+    };
+    Ok(Account::new(name, provider)?)
+}
+
+/// Permet de vérifier qu'on a connecté la bonne boîte. Gmail seulement : avec Outlook, il
+/// faudrait demander une permission de plus.
+async fn print_address(store: &FileTokenStore, user: &UserId, account: &Account) {
+    if let Ok(AnyMailbox::Gmail(mailbox)) = mailbox(store, user, account).await
+        && let Ok(address) = mailbox.address().await
+    {
+        println!("Adresse connectée : {}", printable(&address));
+    }
 }
 
 /// Un objet de mail vient de l'extérieur : sans ce filtre, il pourrait piloter le terminal.
@@ -351,11 +426,11 @@ fn authenticator(provider: Provider) -> Result<OAuthAuthenticator> {
     })
 }
 
-fn rules_path(chosen: Option<PathBuf>, provider: Provider) -> Result<PathBuf> {
+fn rules_path(chosen: Option<PathBuf>, account: &Account) -> Result<PathBuf> {
     if let Some(path) = chosen {
         return Ok(path);
     }
-    let name = format!("rules-{}.toml", provider.name());
+    let name = format!("rules-{}.toml", account.name());
     // `config/` est le dossier partagé avec le conteneur Docker.
     for local in [PathBuf::from(&name), Path::new("config").join(&name)] {
         if local.exists() {

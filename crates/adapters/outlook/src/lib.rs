@@ -61,19 +61,22 @@ struct Sender {
 
 #[derive(Deserialize)]
 struct Address {
+    name: Option<String>,
     address: Option<String>,
 }
 
 // Implémenter `From` permet de convertir avec `Email::from(message)`.
 impl From<Message> for Email {
     fn from(message: Message) -> Self {
+        let (name, address) = message
+            .from
+            .and_then(|from| from.email_address)
+            .map(|email| (email.name, email.address))
+            .unwrap_or_default();
         Self {
             id: message.id,
-            sender: message
-                .from
-                .and_then(|from| from.email_address)
-                .and_then(|email| email.address)
-                .unwrap_or_default(),
+            sender: address.unwrap_or_default(),
+            sender_name: name.unwrap_or_default(),
             subject: message.subject.unwrap_or_default(),
         }
     }

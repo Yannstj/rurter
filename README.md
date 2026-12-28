@@ -95,11 +95,21 @@ With [`just`](https://github.com/casey/just) installed, `just` lists the shortcu
 
 ## Mailboxes
 
-Commands work on Outlook by default; `--mailbox gmail` picks Gmail. Rules, history and `undo` are separate for each mailbox.
+Commands work on Outlook by default; `--mailbox gmail` picks Gmail.
+
+To use several accounts, give each one a name. `--mailbox` is only needed when you connect it:
+
+```bash
+rurter login --account news --mailbox gmail
+rurter senders --account news
+rurter sort --account news
+```
+
+Names use letters, digits and hyphens. Without `--account`, the account is named after its provider (`outlook` or `gmail`). Rules, history and `undo` are separate for each account. Docker only sorts the two default accounts for now.
 
 ## Rules
 
-Each mailbox has its own rules, in `rules-outlook.toml` or `rules-gmail.toml`. The file is read from the current directory, then in `config/`, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
+Each account has its own rules, in `rules-<account>.toml`, for example `rules-outlook.toml` or `rules-news.toml`. The file is read from the current directory, then in `config/`, or else in the `rurter` configuration directory. `--rules` picks another file. The file is not versioned, since it contains your senders.
 
 ```toml
 [[rule]]
@@ -119,7 +129,8 @@ sender = "ads@example.com"
 category = "Indésirables"
 ```
 
-- A rule has exactly one criterion: `sender`, `domain` (subdomains included) or `subject_contains`.
+- A rule has exactly one criterion: `sender`, `sender_name`, `domain` (subdomains included) or `subject_contains`.
+- `sender_name` is the exact display name, case aside. It tells apart several newsletters sent from one address; `senders` shows it.
 - The first matching rule wins.
 - Each category becomes a top-level folder.
 - `Indésirables` is a reserved name: those emails go to the junk folder.

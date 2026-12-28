@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::{AuthError, Authenticator, Provider, StoreError, TokenStore, UserId};
+use crate::{Account, AuthError, Authenticator, StoreError, TokenStore, UserId};
 
 #[derive(Debug, Error)]
 pub enum LoginError {
@@ -17,21 +17,21 @@ pub async fn login(
     authenticator: &impl Authenticator,
     store: &impl TokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
 ) -> Result<(), LoginError> {
     let token = authenticator.authorize().await?;
     if token.refresh_token.is_none() {
         return Err(LoginError::NoRefreshToken);
     }
-    store.save(user, provider, &token)?;
+    store.save(user, account, &token)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Token;
     use crate::access::tests::MemoryStore;
+    use crate::{Provider, Token};
 
     struct FakeAuthenticator {
         refresh_token: Option<String>,
@@ -56,7 +56,13 @@ mod tests {
             refresh_token: refresh_token.map(String::from),
         };
         let store = MemoryStore::default();
-        let result = login(&authenticator, &store, &UserId::local(), Provider::Outlook).await;
+        let result = login(
+            &authenticator,
+            &store,
+            &UserId::local(),
+            &Account::default_for(Provider::Outlook),
+        )
+        .await;
         (result, store)
     }
 

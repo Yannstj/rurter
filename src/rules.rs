@@ -16,6 +16,7 @@ struct RulesFile {
 #[serde(deny_unknown_fields)]
 struct RuleEntry {
     sender: Option<String>,
+    sender_name: Option<String>,
     domain: Option<String>,
     subject_contains: Option<String>,
     category: String,
@@ -40,13 +41,19 @@ fn parse(content: &str) -> Result<RuleSet> {
 }
 
 fn to_rule(entry: RuleEntry) -> Result<Rule> {
-    // Le `match` sur les trois champs à la fois garantit qu'un seul est rempli.
-    let matcher = match (entry.sender, entry.domain, entry.subject_contains) {
-        (Some(sender), None, None) => Matcher::Sender(sender),
-        (None, Some(domain), None) => Matcher::Domain(domain),
-        (None, None, Some(keyword)) => Matcher::SubjectContains(keyword),
+    // Le `match` sur les quatre champs à la fois garantit qu'un seul est rempli.
+    let matcher = match (
+        entry.sender,
+        entry.sender_name,
+        entry.domain,
+        entry.subject_contains,
+    ) {
+        (Some(sender), None, None, None) => Matcher::Sender(sender),
+        (None, Some(name), None, None) => Matcher::SenderName(name),
+        (None, None, Some(domain), None) => Matcher::Domain(domain),
+        (None, None, None, Some(keyword)) => Matcher::SubjectContains(keyword),
         _ => bail!(
-            "la règle « {} » doit avoir exactement un critère : sender, domain ou subject_contains",
+            "la règle « {} » doit avoir exactement un critère : sender, sender_name, domain ou subject_contains",
             entry.category
         ),
     };

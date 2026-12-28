@@ -57,6 +57,12 @@ struct Header {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    email_address: String,
+}
+
+#[derive(Deserialize)]
 struct LabelList {
     labels: Vec<Label>,
 }
@@ -81,6 +87,7 @@ impl From<Message> for Email {
         };
         Self {
             sender: address(header("From")).to_owned(),
+            sender_name: display_name(header("From")).to_owned(),
             subject: header("Subject").to_owned(),
             id: message.id,
         }
@@ -93,6 +100,12 @@ fn address(from: &str) -> &str {
         .and_then(|(_, rest)| rest.split_once('>'))
         .map_or(from, |(address, _)| address)
         .trim()
+}
+
+/// Extrait `Nom` de `"Nom" <a@b.fr>`.
+fn display_name(from: &str) -> &str {
+    from.rsplit_once('<')
+        .map_or("", |(name, _)| name.trim().trim_matches('"'))
 }
 
 impl GmailMailbox {
@@ -109,6 +122,13 @@ impl GmailMailbox {
     pub fn reporting(mut self, progress: Arc<dyn Progress>) -> Self {
         self.progress = progress;
         self
+    }
+
+    /// L'adresse de la boîte connectée.
+    pub async fn address(&self) -> Result<String, MailError> {
+        let url = format!("{}/profile", self.base_url);
+        let profile: Profile = self.read(self.http.get(url)).await?;
+        Ok(profile.email_address)
     }
 
     /// Envoie la requête, en patientant si Google demande de ralentir.

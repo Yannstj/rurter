@@ -37,7 +37,8 @@ impl OAuthAuthenticator {
             // Port 0 : le système choisit un port libre.
             listen_on: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             client_secret: None,
-            extra_parameters: &[],
+            // Laisse choisir le compte, pour ne pas connecter le mauvais sans le voir.
+            extra_parameters: &[("prompt", "select_account")],
             redirect_host: "localhost",
         }
     }
@@ -49,7 +50,10 @@ impl OAuthAuthenticator {
             scopes: &["https://www.googleapis.com/auth/gmail.modify"],
             client_secret,
             // Sans ces deux paramètres, Google ne donne pas de jeton de rafraîchissement.
-            extra_parameters: &[("access_type", "offline"), ("prompt", "consent")],
+            extra_parameters: &[
+                ("access_type", "offline"),
+                ("prompt", "select_account consent"),
+            ],
             redirect_host: "127.0.0.1",
             ..Self::outlook(client_id)
         }

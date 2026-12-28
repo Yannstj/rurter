@@ -6,6 +6,7 @@ use crate::{MailError, MailProvider};
 
 pub struct SenderCount {
     pub sender: String,
+    pub sender_name: String,
     pub count: usize,
     pub category: Option<Category>,
 }
@@ -15,28 +16,37 @@ pub async fn top_senders(
     rules: &RuleSet,
     limit: usize,
 ) -> Result<Vec<SenderCount>, MailError> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    // Une même adresse peut envoyer sous plusieurs noms : on les compte à part.
+    let mut counts: HashMap<(String, String), usize> = HashMap::new();
     for email in mailbox.latest(limit).await? {
         // `entry` insère 0 si la clé est absente, puis on incrémente la valeur en place.
-        *counts.entry(email.sender.to_lowercase()).or_default() += 1;
+        *counts
+            .entry((email.sender.to_lowercase(), email.sender_name))
+            .or_default() += 1;
     }
 
     let mut senders: Vec<SenderCount> = counts
         .into_iter()
-        .map(|(sender, count)| {
+        .map(|((sender, sender_name), count)| {
             let sample = Email {
                 id: String::new(),
                 sender: sender.clone(),
+                sender_name: sender_name.clone(),
                 subject: String::new(),
             };
             SenderCount {
                 category: rules.classify(&sample).cloned(),
                 sender,
+                sender_name,
                 count,
             }
         })
         .collect();
-    senders.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.sender.cmp(&b.sender)));
+    senders.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| (&a.sender, &a.sender_name).cmp(&(&b.sender, &b.sender_name)))
+    });
     Ok(senders)
 }
 
@@ -52,6 +62,7 @@ mod tests {
                 .map(|sender| Email {
                     id: sender.into(),
                     sender: sender.into(),
+                    sender_name: String::new(),
                     subject: String::new(),
                 })
                 .to_vec())

@@ -2,14 +2,16 @@ use std::time::{Duration, SystemTime};
 
 use thiserror::Error;
 
-use crate::{AuthError, Authenticator, Provider, StoreError, Token, TokenStore, UserId};
+use crate::{Account, AuthError, Authenticator, StoreError, Token, TokenStore, UserId};
 
 /// Marge pour ne pas envoyer un jeton qui expirerait pendant la requête.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum AccessError {
-    #[error("pas de session enregistrée : lance `rurter login`")]
+    #[error(
+        "pas de session enregistrée : lance `rurter login` (avec `--account` pour un compte nommé)"
+    )]
     NotLoggedIn,
     #[error(transparent)]
     Auth(#[from] AuthError),
@@ -22,10 +24,10 @@ pub async fn access_token(
     authenticator: &impl Authenticator,
     store: &impl TokenStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
 ) -> Result<String, AccessError> {
     // `let ... else` : on sort tout de suite s'il n'y a rien.
-    let Some(token) = store.load(user, provider)? else {
+    let Some(token) = store.load(user, account)? else {
         return Err(AccessError::NotLoggedIn);
     };
     if is_valid(&token) {
@@ -39,7 +41,7 @@ pub async fn access_token(
         .ok_or(AccessError::NotLoggedIn)?;
     // Le serveur ne renvoie pas toujours un nouveau jeton de rafraîchissement.
     renewed.refresh_token.get_or_insert(refresh_token);
-    store.save(user, provider, &renewed)?;
+    store.save(user, account, &renewed)?;
     Ok(renewed.access_token)
 }
 
@@ -54,19 +56,28 @@ pub(crate) mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::{AccountName, Provider};
+
+    fn account() -> Account {
+        Account::default_for(Provider::Outlook)
+    }
 
     // `RefCell` autorise à modifier à travers `&self`.
     #[derive(Default)]
     pub(crate) struct MemoryStore(pub(crate) RefCell<Option<Token>>);
 
     impl TokenStore for MemoryStore {
-        fn save(&self, _: &UserId, _: Provider, token: &Token) -> Result<(), StoreError> {
+        fn save(&self, _: &UserId, _: &Account, token: &Token) -> Result<(), StoreError> {
             self.0.replace(Some(token.clone()));
             Ok(())
         }
 
-        fn load(&self, _: &UserId, _: Provider) -> Result<Option<Token>, StoreError> {
+        fn load(&self, _: &UserId, _: &Account) -> Result<Option<Token>, StoreError> {
             Ok(self.0.borrow().clone())
+        }
+
+        fn provider_of(&self, _: &UserId, _: &AccountName) -> Result<Option<Provider>, StoreError> {
+            unreachable!("le compte est déjà choisi")
         }
     }
 
@@ -100,7 +111,7 @@ pub(crate) mod tests {
         let refresher = Refresher {
             session_alive: true,
         };
-        access_token(&refresher, store, &UserId::local(), Provider::Outlook).await
+        access_token(&refresher, store, &UserId::local(), &account()).await
     }
 
     #[tokio::test]
@@ -124,7 +135,7 @@ pub(crate) mod tests {
         };
         let store = store_expiring_in(10);
 
-        let result = access_token(&refresher, &store, &UserId::local(), Provider::Outlook).await;
+        let result = access_token(&refresher, &store, &UserId::local(), &account()).await;
 
         assert!(matches!(result, Err(AccessError::NotLoggedIn)));
     }

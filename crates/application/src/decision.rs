@@ -1,7 +1,5 @@
 use std::time::SystemTime;
 
-use crate::Provider;
-
 /// Qui a choisi la destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -10,7 +8,8 @@ pub enum Source {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
-    pub provider: Provider,
+    /// Nom du compte.
+    pub account: String,
     /// Commun à tous les mails déplacés par un même tri.
     pub run_id: i64,
     pub email_id: String,

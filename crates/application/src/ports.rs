@@ -1,7 +1,7 @@
 use domain::Email;
 use thiserror::Error;
 
-use crate::{Decision, Provider, Token, UserId};
+use crate::{Account, AccountName, Decision, Provider, Token, UserId};
 
 #[derive(Debug, Error)]
 #[error("connexion refusée : {0}")]
@@ -67,9 +67,16 @@ pub trait Authenticator {
 }
 
 pub trait TokenStore {
-    fn save(&self, user: &UserId, provider: Provider, token: &Token) -> Result<(), StoreError>;
+    fn save(&self, user: &UserId, account: &Account, token: &Token) -> Result<(), StoreError>;
 
-    fn load(&self, user: &UserId, provider: Provider) -> Result<Option<Token>, StoreError>;
+    fn load(&self, user: &UserId, account: &Account) -> Result<Option<Token>, StoreError>;
+
+    /// Le fournisseur d'un compte déjà connecté, `None` s'il est inconnu.
+    fn provider_of(
+        &self,
+        user: &UserId,
+        name: &AccountName,
+    ) -> Result<Option<Provider>, StoreError>;
 }
 
 pub trait DecisionStore {
@@ -79,12 +86,12 @@ pub trait DecisionStore {
     fn history(
         &self,
         user: &UserId,
-        provider: Provider,
+        account: &Account,
         limit: usize,
     ) -> Result<Vec<Decision>, StoreError>;
 
     /// Les déplacements pas encore annulés du tri le plus récent.
-    fn last_run(&self, user: &UserId, provider: Provider) -> Result<Vec<Decision>, StoreError>;
+    fn last_run(&self, user: &UserId, account: &Account) -> Result<Vec<Decision>, StoreError>;
 
     fn mark_undone(&self, user: &UserId, decision: &Decision) -> Result<(), StoreError>;
 }

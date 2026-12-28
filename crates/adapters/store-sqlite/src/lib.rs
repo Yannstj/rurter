@@ -3,7 +3,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use application::{Decision, DecisionStore, Provider, Source, StoreError, UserId};
+use application::{Account, Decision, DecisionStore, Source, StoreError, UserId};
 use rusqlite::{Connection, Row, params};
 
 const SCHEMA: &str = "
@@ -18,6 +18,7 @@ const SCHEMA: &str = "
         decided_at  INTEGER NOT NULL,
         run_id      INTEGER NOT NULL DEFAULT 0,
         undone      INTEGER NOT NULL DEFAULT 0,
+        -- Nom du compte.
         mailbox     TEXT NOT NULL DEFAULT 'outlook'
     )";
 
@@ -115,7 +116,7 @@ impl DecisionStore for SqliteDecisionStore {
                     source,
                     decided_at,
                     decision.run_id,
-                    decision.provider.name()
+                    decision.account
                 ],
             )
             .map_err(store_error)?;
@@ -125,23 +126,23 @@ impl DecisionStore for SqliteDecisionStore {
     fn history(
         &self,
         user: &UserId,
-        provider: Provider,
+        account: &Account,
         limit: usize,
     ) -> Result<Vec<Decision>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.select(
             "WHERE user_id = ?1 AND mailbox = ?2 ORDER BY id DESC LIMIT ?3",
-            params![user.as_str(), provider.name(), limit],
+            params![user.as_str(), account.name(), limit],
         )
     }
 
-    fn last_run(&self, user: &UserId, provider: Provider) -> Result<Vec<Decision>, StoreError> {
+    fn last_run(&self, user: &UserId, account: &Account) -> Result<Vec<Decision>, StoreError> {
         self.select(
             "WHERE user_id = ?1 AND mailbox = ?2 AND undone = 0 AND run_id =
                  (SELECT MAX(run_id) FROM decisions
                   WHERE user_id = ?1 AND mailbox = ?2 AND undone = 0)
              ORDER BY id DESC",
-            params![user.as_str(), provider.name()],
+            params![user.as_str(), account.name()],
         )
     }
 
@@ -154,7 +155,7 @@ impl DecisionStore for SqliteDecisionStore {
                     user.as_str(),
                     decision.run_id,
                     decision.email_id,
-                    decision.provider.name()
+                    decision.account
                 ],
             )
             .map_err(store_error)?;
@@ -167,13 +168,8 @@ fn to_decision(row: &Row) -> rusqlite::Result<Decision> {
         "rule" => Source::Rule,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
-    let provider = match row.get::<_, String>(8)?.as_str() {
-        "outlook" => Provider::Outlook,
-        "gmail" => Provider::Gmail,
-        _ => return Err(rusqlite::Error::InvalidQuery),
-    };
     Ok(Decision {
-        provider,
+        account: row.get(8)?,
         run_id: row.get(6)?,
         undone: row.get(7)?,
         email_id: row.get(0)?,
@@ -195,11 +191,17 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    use application::{AccountName, Provider};
+
     use super::*;
+
+    fn outlook() -> Account {
+        Account::default_for(Provider::Outlook)
+    }
 
     fn decision(email_id: &str) -> Decision {
         Decision {
-            provider: Provider::Outlook,
+            account: "outlook".into(),
             run_id: 1,
             undone: false,
             email_id: email_id.into(),
@@ -227,10 +229,10 @@ mod tests {
         let store = SqliteDecisionStore::open(&path).unwrap();
 
         assert_eq!(
-            store.history(&user, Provider::Outlook, 10).unwrap(),
+            store.history(&user, &outlook(), 10).unwrap(),
             [decision("2"), decision("1")]
         );
-        assert_eq!(store.history(&user, Provider::Outlook, 1).unwrap().len(), 1);
+        assert_eq!(store.history(&user, &outlook(), 1).unwrap().len(), 1);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
@@ -249,13 +251,13 @@ mod tests {
         store.record(&user, &newer).unwrap();
 
         assert_eq!(
-            store.last_run(&user, Provider::Outlook).unwrap(),
+            store.last_run(&user, &outlook()).unwrap(),
             std::slice::from_ref(&newer)
         );
         store.mark_undone(&user, &newer).unwrap();
 
-        assert_eq!(store.last_run(&user, Provider::Outlook).unwrap(), [older]);
-        assert!(store.history(&user, Provider::Outlook, 1).unwrap()[0].undone);
+        assert_eq!(store.last_run(&user, &outlook()).unwrap(), [older]);
+        assert!(store.history(&user, &outlook(), 1).unwrap()[0].undone);
     }
 
     #[test]
@@ -275,29 +277,32 @@ mod tests {
         let store = SqliteDecisionStore::open(&path).unwrap();
 
         assert_eq!(
-            store
-                .last_run(&UserId::local(), Provider::Outlook)
-                .unwrap()
-                .len(),
+            store.last_run(&UserId::local(), &outlook()).unwrap().len(),
             1
         );
     }
 
     #[test]
-    fn keeps_mailboxes_apart() {
+    fn keeps_accounts_of_the_same_provider_apart() {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteDecisionStore::open(&directory.path().join("rurter.db")).unwrap();
         let user = UserId::local();
-        let outlook = decision("1");
-        let gmail = Decision {
-            provider: Provider::Gmail,
+        let name = AccountName::new("veille").unwrap();
+        let watch = Account::new(name, Provider::Gmail).unwrap();
+        let personal = Decision {
+            account: "gmail".into(),
+            ..decision("1")
+        };
+        let newsletter = Decision {
+            account: "veille".into(),
             run_id: 2,
             ..decision("2")
         };
-        store.record(&user, &outlook).unwrap();
-        store.record(&user, &gmail).unwrap();
+        store.record(&user, &personal).unwrap();
+        store.record(&user, &newsletter).unwrap();
 
-        assert_eq!(store.last_run(&user, Provider::Outlook).unwrap(), [outlook]);
-        assert_eq!(store.history(&user, Provider::Gmail, 10).unwrap(), [gmail]);
+        let gmail = Account::default_for(Provider::Gmail);
+        assert_eq!(store.last_run(&user, &gmail).unwrap(), [personal]);
+        assert_eq!(store.history(&user, &watch, 10).unwrap(), [newsletter]);
     }
 }

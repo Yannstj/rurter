@@ -14,6 +14,12 @@ impl Provider {
             Provider::Gmail => "gmail",
         }
     }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Provider::Outlook, Provider::Gmail]
+            .into_iter()
+            .find(|provider| provider.name() == name)
+    }
 }
 
 // Pas de `Debug` : les jetons ne doivent pas pouvoir finir dans un log.

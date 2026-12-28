@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    DecisionStore, MailOrganizer, MoveOutcome, Progress, Provider, SortError, Step, StoreError,
+    Account, DecisionStore, MailOrganizer, MoveOutcome, Progress, SortError, Step, StoreError,
     Target, UserId,
 };
 
@@ -18,12 +18,12 @@ pub async fn undo_last_sort(
     organizer: &impl MailOrganizer,
     decisions: &impl DecisionStore,
     user: &UserId,
-    provider: Provider,
+    account: &Account,
     progress: &dyn Progress,
 ) -> Result<UndoReport, StoreError> {
     let mut report = UndoReport::default();
 
-    let run = decisions.last_run(user, provider)?;
+    let run = decisions.last_run(user, account)?;
     if run.is_empty() {
         return Ok(report);
     }
@@ -69,7 +69,7 @@ mod tests {
 
     use super::*;
     use crate::NoProgress;
-    use crate::{Decision, Folder, MailError, Source};
+    use crate::{Decision, Folder, MailError, Provider, Source};
 
     struct FakeOrganizer;
 
@@ -110,14 +110,14 @@ mod tests {
             unreachable!()
         }
 
-        fn history(&self, _: &UserId, _: Provider, _: usize) -> Result<Vec<Decision>, StoreError> {
+        fn history(&self, _: &UserId, _: &Account, _: usize) -> Result<Vec<Decision>, StoreError> {
             unreachable!()
         }
 
-        fn last_run(&self, _: &UserId, _: Provider) -> Result<Vec<Decision>, StoreError> {
+        fn last_run(&self, _: &UserId, _: &Account) -> Result<Vec<Decision>, StoreError> {
             Ok(["ok", "disparu", "échec"]
                 .map(|id| Decision {
-                    provider: Provider::Outlook,
+                    account: "outlook".into(),
                     run_id: 1,
                     email_id: id.into(),
                     sender: String::new(),
@@ -144,7 +144,7 @@ mod tests {
             &FakeOrganizer,
             &decisions,
             &UserId::local(),
-            Provider::Outlook,
+            &Account::default_for(Provider::Outlook),
             &NoProgress,
         )
         .await

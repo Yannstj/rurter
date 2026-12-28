@@ -3,6 +3,8 @@ use crate::{Category, Email};
 #[derive(Debug, Clone)]
 pub enum Matcher {
     Sender(String),
+    /// Nom affiché exact : distingue plusieurs éditions envoyées depuis la même adresse.
+    SenderName(String),
     Domain(String),
     SubjectContains(String),
 }
@@ -12,6 +14,7 @@ impl Matcher {
         // `match` doit couvrir toutes les variantes, sinon le code ne compile pas.
         match self {
             Matcher::Sender(address) => email.sender.eq_ignore_ascii_case(address),
+            Matcher::SenderName(name) => email.sender_name.to_lowercase() == name.to_lowercase(),
             Matcher::Domain(expected) => email
                 .sender_domain()
                 .is_some_and(|domain| is_same_or_subdomain(domain, expected)),
@@ -63,6 +66,7 @@ mod tests {
         Email {
             id: "1".into(),
             sender: sender.into(),
+            sender_name: String::new(),
             subject: subject.into(),
         }
     }
@@ -85,6 +89,18 @@ mod tests {
         let matcher = Matcher::Sender("info@sncf.fr".into());
 
         assert!(category_of(matcher, &email("Info@SNCF.fr", "")).is_some());
+    }
+
+    #[test]
+    fn matches_the_exact_sender_name() {
+        let matcher = Matcher::SenderName("TLDR".into());
+        let named = |name: &str| Email {
+            sender_name: name.into(),
+            ..email("dan@a.fr", "")
+        };
+
+        assert!(category_of(matcher.clone(), &named("tldr")).is_some());
+        assert!(category_of(matcher, &named("TLDR AI")).is_none());
     }
 
     #[test]

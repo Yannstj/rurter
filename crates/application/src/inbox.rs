@@ -36,6 +36,7 @@ mod tests {
                 .map(|sender| Email {
                     id: sender.into(),
                     sender: sender.into(),
+                    sender_name: String::new(),
                     subject: String::new(),
                 })
                 .to_vec())

@@ -2,6 +2,8 @@
 pub struct Email {
     pub id: String,
     pub sender: String,
+    /// Le nom affiché à côté de l'adresse, vide s'il n'y en a pas.
+    pub sender_name: String,
     pub subject: String,
 }
 
