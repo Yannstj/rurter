@@ -51,15 +51,18 @@ impl RuleSet {
 
     /// La première règle qui correspond gagne : l'ordre fait la priorité.
     pub fn classify(&self, email: &Email) -> Option<&Category> {
-        self.find(email).map(|(_, rule)| &rule.category)
-    }
-
-    /// La règle qui l'emporte pour ce mail, et son rang.
-    pub fn find(&self, email: &Email) -> Option<(usize, &Rule)> {
         self.rules
             .iter()
-            .enumerate()
-            .find(|(_, rule)| rule.matcher.matches(email))
+            .find(|rule| rule.matcher.matches(email))
+            .map(|rule| &rule.category)
+    }
+
+    /// La première règle qui vise l'expéditeur de ce mail, et son rang. Les règles sur
+    /// l'objet sont ignorées : elles touchent aussi les autres expéditeurs.
+    pub fn find_by_sender(&self, email: &Email) -> Option<(usize, &Rule)> {
+        self.rules.iter().enumerate().find(|(_, rule)| {
+            !matches!(rule.matcher, Matcher::SubjectContains(_)) && rule.matcher.matches(email)
+        })
     }
 }
 
@@ -136,6 +139,18 @@ mod tests {
             rules.classify(&email("a@b.fr", "")),
             Some(&Category("Personnel".into()))
         );
+    }
+
+    #[test]
+    fn a_subject_rule_does_not_belong_to_a_sender() {
+        let rules = RuleSet::new(vec![
+            rule(Matcher::SubjectContains("facture".into()), "Compta"),
+            rule(Matcher::Domain("b.fr".into()), "Achats"),
+        ]);
+
+        let found = rules.find_by_sender(&email("a@b.fr", "Votre facture"));
+
+        assert_eq!(found.map(|(index, _)| index), Some(1));
     }
 
     #[test]

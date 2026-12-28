@@ -59,8 +59,8 @@ async fn navigate(
     let mut next = opened.and_then(|opened| accounts.iter().position(|a| *a == opened));
     // Demandé depuis l'accueil : ouvrir la boîte directement sur ses expéditeurs.
     let mut senders = false;
-    // Après une nouvelle règle, de quoi retrouver l'écran une fois la boîte relue.
-    let mut resume = None;
+    // Par boîte à relire : les cases décochées et l'écran à retrouver.
+    let mut resume = HashMap::new();
 
     loop {
         let index = match next.take() {
@@ -87,20 +87,24 @@ async fn navigate(
         // `Entry` : la case de cette boîte, à remplir seulement si elle est vide.
         if let Entry::Vacant(slot) = read.entry(index) {
             let pending = notice.take();
-            let resumed = resume.take();
             match loading::load(terminal, store, user, account, &label, limit, rules).await {
                 Ok(Loaded::Ready(mut app)) => {
                     app.notice = pending;
-                    if let Some(resumed) = resumed {
+                    // Retiré seulement ici : une lecture abandonnée ne perd pas les cases.
+                    if let Some(resumed) = resume.remove(&index) {
                         app.restore(resumed);
                     }
                     slot.insert(*app);
                 }
-                Ok(Loaded::Back) => continue,
+                Ok(Loaded::Back) => {
+                    resume.values_mut().for_each(app::Resume::forget_screen);
+                    continue;
+                }
                 Ok(Loaded::Quit) => return Ok(()),
                 // Affichée sur l'accueil : une boîte en panne n'empêche pas d'en ouvrir une autre.
                 Err(error) => {
                     failure = Some(format!("{label} : {error:#}"));
+                    resume.values_mut().for_each(app::Resume::forget_screen);
                     continue;
                 }
             }
@@ -120,7 +124,13 @@ async fn navigate(
             Action::Next => next = Some((index + 1) % count),
             Action::Previous => next = Some((index + count - 1) % count),
             Action::Reload => {
-                read.remove(&index);
+                // Depuis les expéditeurs, on y revient, cases comprises. Depuis les dossiers,
+                // relire repart de zéro.
+                if let Some(app) = read.remove(&index)
+                    && app.senders.is_some()
+                {
+                    resume.insert(index, app.into_resume(None));
+                }
                 next = Some(index);
             }
             Action::AskUndo => {
@@ -166,7 +176,7 @@ async fn navigate(
                     // La boîte est relue pour que les mails changent de dossier.
                     Ok(done) => {
                         if let Some(app) = read.remove(&index) {
-                            resume = Some(app.into_resume(done));
+                            resume.insert(index, app.into_resume(Some(done)));
                         }
                     }
                     Err(error) => app.notice = Some(format!("{error:#}")),
@@ -277,7 +287,13 @@ fn next_key() -> Result<Option<KeyCode>> {
         return Ok(None);
     }
     // L'écran capte le clavier : Ctrl+C n'arrête plus le programme tout seul.
-    let interrupted =
-        key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-    Ok(Some(if interrupted { KeyCode::Null } else { key.code }))
+    // Les autres raccourcis Ctrl sont ignorés, pour ne pas écrire leur lettre dans un champ.
+    // Avec Alt en plus, c'est AltGr, qui sert à taper des caractères.
+    let control =
+        key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+    Ok(match key.code {
+        KeyCode::Char('c') if control => Some(KeyCode::Null),
+        KeyCode::Char(_) if control => None,
+        code => Some(code),
+    })
 }

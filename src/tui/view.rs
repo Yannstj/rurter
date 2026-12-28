@@ -36,6 +36,7 @@ const SENDERS_HELP: &[(&str, &str)] = &[
     ("↑↓", "naviguer"),
     ("Entrée", "règle"),
     ("f", "sans règle seulement / tous"),
+    ("r", "relire"),
     ("Échap", "retour"),
     ("q", "quitter"),
 ];

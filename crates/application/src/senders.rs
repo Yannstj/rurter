@@ -33,7 +33,13 @@ pub fn count_senders<'a>(
     for (email, category) in emails {
         let key = (email.sender.to_lowercase(), email.sender_name.clone());
         // `entry` insère la valeur si la clé est absente, puis on la modifie en place.
-        counts.entry(key).or_insert((0, category)).0 += 1;
+        let unmatched = category.is_none();
+        let (count, known) = counts.entry(key).or_insert((0, category));
+        *count += 1;
+        // Un seul mail sans règle suffit : l'expéditeur reste à classer.
+        if unmatched {
+            *known = None;
+        }
     }
 
     let mut senders: Vec<SenderCount> = counts

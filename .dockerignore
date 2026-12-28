@@ -8,3 +8,4 @@ config
 .codegraph
 .idea
 .vscode
+**/*.toml.tmp

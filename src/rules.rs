@@ -56,10 +56,12 @@ pub fn append(path: &Path, matcher: &Matcher, category: &str) -> Result<()> {
     save(path, &content)
 }
 
-/// La règle qui range ce mail, et son rang dans le fichier.
+/// La règle qui range l'expéditeur de ce mail, et son rang dans le fichier.
 pub fn matching(path: &Path, email: &Email) -> Result<Option<(usize, Rule)>> {
     let rules = parse(&read(path)?).with_context(|| format!("{} invalide", path.display()))?;
-    Ok(rules.find(email).map(|(index, rule)| (index, rule.clone())))
+    Ok(rules
+        .find_by_sender(email)
+        .map(|(index, rule)| (index, rule.clone())))
 }
 
 /// Change le dossier d'une règle, ou la supprime quand `category` vaut `None`.
@@ -80,7 +82,7 @@ fn with_change(
     let unchanged = expected
         .get(index)
         .is_some_and(|entry| to_rule(entry.clone()).is_ok_and(|rule| rule.matcher == *matcher));
-    ensure!(unchanged, "les règles ont changé, relis la boîte avec r");
+    ensure!(unchanged, "les règles ont changé, relis la boîte (r)");
 
     // On retouche le texte, ligne par ligne, pour garder les commentaires.
     let mut lines: Vec<&str> = content.lines().collect();
@@ -100,14 +102,11 @@ fn with_change(
 
     let written;
     if let Some(category) = category {
-        written = toml::to_string(&RuleEntry {
-            category: category.to_owned(),
-            ..RuleEntry::default()
-        })?;
         let line = (start..end)
             .find(|&line| lines[line].trim_start().starts_with("category"))
             .context("ligne `category` introuvable")?;
-        lines[line] = written.trim_end();
+        written = with_category(lines[line], category)?;
+        lines[line] = &written;
         expected[index].category = category.to_owned();
     } else {
         // La ligne vide qui séparait cette règle de la suivante part avec elle.
@@ -127,14 +126,41 @@ fn with_change(
     Ok(result)
 }
 
+/// La ligne `category` avec son nouveau dossier, son retrait et son commentaire gardés.
+fn with_category(line: &str, category: &str) -> Result<String> {
+    let value = toml::to_string(&RuleEntry {
+        category: category.to_owned(),
+        ..RuleEntry::default()
+    })?;
+    let indentation = &line[..line.len() - line.trim_start().len()];
+    // Un `#` peut faire partie du nom : le commentaire commence au premier `#` avant lequel
+    // la ligne est déjà complète.
+    let comment = line
+        .match_indices('#')
+        .find(|&(at, _)| toml::from_str::<RuleEntry>(&line[..at]).is_ok())
+        .map_or("", |(at, _)| &line[line[..at].trim_end().len()..]);
+    Ok(format!("{indentation}{}{comment}", value.trim_end()))
+}
+
 fn save(path: &Path, content: &str) -> Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
+    // Un lien symbolique est suivi : on remplace sa cible, pas le lien.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     // Écrit à côté puis renommé : une coupure en route ne perd pas les règles.
-    let temporary = path.with_extension("toml.tmp");
+    let temporary = target.with_extension("toml.tmp");
     fs::write(&temporary, content)
-        .and_then(|()| fs::rename(&temporary, path))
+        .and_then(|()| {
+            if let Ok(metadata) = fs::metadata(&target) {
+                fs::set_permissions(&temporary, metadata.permissions())?;
+            }
+            fs::rename(&temporary, &target)
+        })
+        // Le temporaire contient les adresses : il ne doit pas traîner.
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
         .with_context(|| format!("écriture de {} impossible", path.display()))
 }
 
@@ -233,6 +259,16 @@ mod tests {
             "# Voyages\n# Jeux\n[[rule]]\ndomain = \"b.fr\"\ncategory = \"B\"\n"
         );
         assert!(with_change(content, 1, &matcher, None).is_err());
+    }
+
+    #[test]
+    fn a_moved_rule_keeps_its_comment() {
+        let line = "  category = \"Lot #2\"  # billets";
+
+        assert_eq!(
+            with_category(line, "Trajets").unwrap(),
+            "  category = \"Trajets\"  # billets"
+        );
     }
 
     #[test]

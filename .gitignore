@@ -16,3 +16,4 @@
 rules*.toml
 
 config/
+*.toml.tmp

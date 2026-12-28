@@ -44,13 +44,24 @@ pub enum Action {
     WriteRule,
 }
 
-/// Ce qu'on retrouve après avoir relu la boîte pour appliquer une nouvelle règle.
+/// Ce qu'on retrouve après avoir relu la boîte.
 pub struct Resume {
     unchecked: HashSet<String>,
+    screen: Option<SendersScreen>,
+    notice: Option<String>,
+}
+
+struct SendersScreen {
     unmatched_only: bool,
     cursor: Option<usize>,
     from_home: bool,
-    notice: String,
+}
+
+impl Resume {
+    /// Après une lecture abandonnée, rouvrir la boîte n'a pas à revenir sur les expéditeurs.
+    pub fn forget_screen(&mut self) {
+        self.screen = None;
+    }
 }
 
 /// La liste des expéditeurs, ouverte par-dessus les dossiers.
@@ -135,25 +146,29 @@ impl App {
         self.rule_edit.take()
     }
 
-    pub fn into_resume(self, notice: String) -> Resume {
-        let senders = self.senders.as_ref();
+    pub fn into_resume(self, notice: Option<String>) -> Resume {
+        let screen = self.senders.map(|list| SendersScreen {
+            unmatched_only: list.unmatched_only,
+            cursor: list.cursor.selected(),
+            from_home: list.from_home,
+        });
         Resume {
-            unmatched_only: senders.is_some_and(|list| list.unmatched_only),
-            cursor: senders.and_then(|list| list.cursor.selected()),
-            from_home: senders.is_some_and(|list| list.from_home),
             unchecked: self.unchecked,
+            screen,
             notice,
         }
     }
 
     pub fn restore(&mut self, resume: Resume) {
         self.unchecked = resume.unchecked;
-        self.open_senders(resume.from_home);
-        if let Some(senders) = &mut self.senders {
-            senders.unmatched_only = resume.unmatched_only;
-            senders.cursor.select(resume.cursor);
+        if let Some(screen) = resume.screen {
+            self.open_senders(screen.from_home);
+            if let Some(senders) = &mut self.senders {
+                senders.unmatched_only = screen.unmatched_only;
+                senders.cursor.select(screen.cursor);
+            }
         }
-        self.notice = Some(resume.notice);
+        self.notice = resume.notice;
     }
 
     pub fn open_senders(&mut self, from_home: bool) {
@@ -318,6 +333,7 @@ impl App {
                 return Action::Stay;
             }
             KeyCode::Enter if senders.selected().is_some() => return Action::AskRule,
+            KeyCode::Char('r') => return Action::Reload,
             KeyCode::Up | KeyCode::Char('k') => -1,
             KeyCode::Down | KeyCode::Char('j') => 1,
             KeyCode::PageUp => -PAGE,
