@@ -1,3 +1,4 @@
+mod actions;
 mod app;
 mod labels;
 mod loading;
@@ -8,13 +9,13 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use application::{Account, UserId};
+use application::{Account, DecisionStore, UserId};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::widgets::ListState;
 use token_file::FileTokenStore;
 
-use crate::personal_file;
+use crate::{decision_store, personal_file};
 use app::{Action, App};
 use labels::Labels;
 use loading::Loaded;
@@ -51,6 +52,8 @@ async fn navigate(
     let mut failure = None;
     // Les boîtes déjà lues pendant cette session : y revenir est immédiat.
     let mut read: HashMap<usize, App> = HashMap::new();
+    // Le résultat d'un tri, affiché une fois la boîte relue.
+    let mut notice = None;
     let mut next = opened.and_then(|opened| accounts.iter().position(|a| *a == opened));
 
     loop {
@@ -71,12 +74,14 @@ async fn navigate(
         cursor.select(Some(index));
 
         let account = &accounts[index];
+        let label = labels.of(account);
         // `Entry` : la case de cette boîte, à remplir seulement si elle est vide.
         if let Entry::Vacant(slot) = read.entry(index) {
-            let label = labels.of(account);
+            let pending = notice.take();
             match loading::load(terminal, store, user, account, &label, limit, rules).await {
-                Ok(Loaded::Ready(app)) => {
-                    slot.insert(app);
+                Ok(Loaded::Ready(mut app)) => {
+                    app.notice = pending;
+                    slot.insert(*app);
                 }
                 Ok(Loaded::Back) => continue,
                 Ok(Loaded::Quit) => return Ok(()),
@@ -97,6 +102,27 @@ async fn navigate(
             Action::Next => next = Some((index + 1) % count),
             Action::Previous => next = Some((index + count - 1) % count),
             Action::Reload => {
+                read.remove(&index);
+                next = Some(index);
+            }
+            Action::AskUndo => {
+                match decision_store().and_then(|store| Ok(store.last_run(user, account)?)) {
+                    Ok(run) => app.ask_undo(run.len()),
+                    Err(error) => app.notice = Some(format!("{error:#}")),
+                }
+                next = Some(index);
+            }
+            Action::Sort => {
+                // La boîte sort de la mémoire : elle sera relue après le tri.
+                if let Some(app) = read.remove(&index) {
+                    let plan = app.into_plan();
+                    notice =
+                        Some(actions::sort(terminal, store, user, account, &label, plan).await?);
+                }
+                next = Some(index);
+            }
+            Action::Undo => {
+                notice = Some(actions::undo(terminal, store, user, account, &label).await?);
                 read.remove(&index);
                 next = Some(index);
             }

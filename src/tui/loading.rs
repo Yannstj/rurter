@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use application::{Account, Progress, Step, UserId};
 use domain::RuleSet;
 use ratatui::DefaultTerminal;
@@ -19,7 +19,7 @@ use crate::{mailbox_reporting, rules, rules_path};
 const REFRESH: Duration = Duration::from_millis(100);
 
 pub enum Loaded {
-    Ready(App),
+    Ready(Box<App>),
     Back,
     Quit,
 }
@@ -27,7 +27,7 @@ pub enum Loaded {
 /// Retient le dernier avancement, que l'écran vient lire.
 /// Les `Atomic` se modifient sans `&mut`, ce qu'impose le port `Progress`.
 #[derive(Default)]
-struct ScreenProgress {
+pub struct ScreenProgress {
     done: AtomicUsize,
     total: AtomicUsize,
 }
@@ -58,31 +58,72 @@ pub async fn load(
     };
 
     let progress = Arc::new(ScreenProgress::default());
-    // Un bloc `async` ne fait rien tant qu'on ne l'attend pas : `select!` le fait avancer.
-    let mut reading = pin!(async {
+    let reading = async {
         let mailbox = mailbox_reporting(store, user, account, progress.clone()).await?;
         anyhow::Ok(application::plan_sort(&mailbox, &mailbox, &rules, limit).await?)
-    });
+    };
+    let title = format!("{label} : lecture des mails");
+
+    Ok(
+        match watch(terminal, &title, &progress, true, reading).await? {
+            Outcome::Done(plan) => {
+                let mut name = label.to_owned();
+                if missing {
+                    name.push_str(" (sans règles)");
+                }
+                Loaded::Ready(Box::new(App::new(&name, plan?)))
+            }
+            Outcome::Back => Loaded::Back,
+            Outcome::Quit => Loaded::Quit,
+        },
+    )
+}
+
+/// Attend une tâche qui modifie la boîte : elle ne s'interrompt pas en route, pour que
+/// l'historique reste juste.
+pub async fn finish<T>(
+    terminal: &mut DefaultTerminal,
+    title: &str,
+    progress: &ScreenProgress,
+    task: impl Future<Output = T>,
+) -> Result<T> {
+    match watch(terminal, title, progress, false, task).await? {
+        Outcome::Done(output) => Ok(output),
+        Outcome::Back | Outcome::Quit => bail!("tâche interrompue"),
+    }
+}
+
+enum Outcome<T> {
+    Done(T),
+    Back,
+    Quit,
+}
+
+/// Fait avancer la tâche tout en redessinant la barre.
+async fn watch<T>(
+    terminal: &mut DefaultTerminal,
+    title: &str,
+    progress: &ScreenProgress,
+    cancellable: bool,
+    task: impl Future<Output = T>,
+) -> Result<Outcome<T>> {
+    // Une tâche `async` ne fait rien tant qu'on ne l'attend pas : `select!` la fait avancer.
+    let mut task = pin!(task);
     let mut refresh = interval(REFRESH);
 
     loop {
         tokio::select! {
-            plan = &mut reading => {
-                let mut title = label.to_owned();
-                if missing {
-                    title.push_str(" (sans règles)");
-                }
-                return Ok(Loaded::Ready(App::new(&title, plan?)));
-            }
+            output = &mut task => return Ok(Outcome::Done(output)),
             _ = refresh.tick() => {
                 let done = progress.done.load(Ordering::Relaxed);
                 let total = progress.total.load(Ordering::Relaxed);
-                terminal.draw(|frame| view::loading(frame, label, done, total))?;
-                // `poll` sans délai : on ne bloque pas la lecture pour attendre une touche.
+                terminal.draw(|frame| view::loading(frame, title, done, total, cancellable))?;
+                // `poll` sans délai : on ne bloque pas la tâche pour attendre une touche.
                 while event::poll(Duration::ZERO)? {
+                    // Lue même si elle ne sert à rien, pour ne pas agir après coup.
                     match next_key()? {
-                        Some(KeyCode::Esc) => return Ok(Loaded::Back),
-                        Some(KeyCode::Char('q')) => return Ok(Loaded::Quit),
+                        Some(KeyCode::Esc) if cancellable => return Ok(Outcome::Back),
+                        Some(KeyCode::Char('q')) if cancellable => return Ok(Outcome::Quit),
                         _ => {}
                     }
                 }

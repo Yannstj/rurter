@@ -113,7 +113,7 @@ enum Command {
         #[arg(long)]
         rules: Option<PathBuf>,
     },
-    /// Parcourir à l'écran ce que le tri ferait, sans rien modifier
+    /// Parcourir à l'écran ce que le tri ferait, puis trier ou annuler
     Tui {
         #[arg(long, default_value_t = TUI_LIMIT)]
         limit: usize,

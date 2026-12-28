@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use application::SortPlan;
 use domain::Email;
 use ratatui::crossterm::event::KeyCode;
@@ -13,6 +15,14 @@ pub enum Pane {
     Emails,
 }
 
+/// La question posée avant de toucher à la boîte.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Modal {
+    Sort,
+    /// Le nombre de mails que l'annulation remettrait.
+    Undo(usize),
+}
+
 /// Ce que la boucle doit faire après une touche.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -22,12 +32,22 @@ pub enum Action {
     Next,
     Previous,
     Reload,
+    /// Trier les mails cochés, confirmation faite.
+    Sort,
+    AskUndo,
+    /// Annuler le dernier tri, confirmation faite.
+    Undo,
 }
 
 /// Ce que l'écran affiche et où se trouve le curseur.
 pub struct App {
     pub account: String,
     plan: SortPlan,
+    /// Les mails à laisser en place. Vide au départ : tout est coché.
+    unchecked: HashSet<String>,
+    pub modal: Option<Modal>,
+    /// Le résultat de la dernière action, effacé à la touche suivante.
+    pub notice: Option<String>,
     pub focus: Pane,
     // `ListState` retient la ligne choisie et le défilement d'une liste.
     pub folders: ListState,
@@ -39,15 +59,23 @@ impl App {
         Self {
             account: account.to_owned(),
             plan,
+            unchecked: HashSet::new(),
+            modal: None,
+            notice: None,
             focus: Pane::Folders,
             folders: ListState::default().with_selected(Some(0)),
             emails: ListState::default().with_selected(Some(0)),
         }
     }
 
+    /// Les dossiers, sans « Sans règle ».
+    pub fn group_count(&self) -> usize {
+        self.plan.groups.len()
+    }
+
     /// Les dossiers du plan, puis les mails sans règle.
     pub fn section_count(&self) -> usize {
-        self.plan.groups.len() + 1
+        self.group_count() + 1
     }
 
     pub fn section(&self, index: usize) -> (&str, &[Email]) {
@@ -65,12 +93,62 @@ impl App {
         self.plan.folders_to_create.iter().any(|new| new == name)
     }
 
+    pub fn is_checked(&self, email: &Email) -> bool {
+        !self.unchecked.contains(&email.id)
+    }
+
+    pub fn checked_count(&self, index: usize) -> usize {
+        let (_, emails) = self.section(index);
+        emails.iter().filter(|email| self.is_checked(email)).count()
+    }
+
+    pub fn total_checked(&self) -> usize {
+        (0..self.group_count())
+            .map(|index| self.checked_count(index))
+            .sum()
+    }
+
+    pub fn unchecked_count(&self) -> usize {
+        self.unchecked.len()
+    }
+
+    pub fn unmatched_count(&self) -> usize {
+        self.plan.unmatched.len()
+    }
+
+    /// Le plan réduit aux mails cochés.
+    pub fn into_plan(self) -> SortPlan {
+        let unchecked = self.unchecked;
+        let mut plan = self.plan;
+        for group in &mut plan.groups {
+            group.emails.retain(|email| !unchecked.contains(&email.id));
+        }
+        // Un dossier vidé serait quand même créé.
+        plan.groups.retain(|group| !group.emails.is_empty());
+        plan
+    }
+
+    pub fn ask_undo(&mut self, count: usize) {
+        if count == 0 {
+            self.notice = Some("Rien à annuler.".to_owned());
+        } else {
+            self.modal = Some(Modal::Undo(count));
+        }
+    }
+
     pub fn handle(&mut self, key: KeyCode) -> Action {
+        self.notice = None;
+        if let Some(modal) = self.modal {
+            return self.answer(modal, key);
+        }
         match key {
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Tab => return Action::Next,
             KeyCode::BackTab => return Action::Previous,
             KeyCode::Char('r') => return Action::Reload,
+            KeyCode::Char('u') => return Action::AskUndo,
+            KeyCode::Char('s') => self.ask_sort(),
+            KeyCode::Char(' ') => self.toggle(),
             // Depuis les mails, Échap revient d'abord aux dossiers.
             KeyCode::Esc if self.focus == Pane::Folders => return Action::Back,
             KeyCode::Up | KeyCode::Char('k') => self.scroll(-1),
@@ -82,6 +160,64 @@ impl App {
             _ => {}
         }
         Action::Stay
+    }
+
+    /// Tant que la question est posée, seules la réponse et l'annulation comptent.
+    fn answer(&mut self, modal: Modal, key: KeyCode) -> Action {
+        match key {
+            KeyCode::Enter => {
+                self.modal = None;
+                match modal {
+                    Modal::Sort => Action::Sort,
+                    Modal::Undo(_) => Action::Undo,
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('q' | 'n') => {
+                self.modal = None;
+                Action::Stay
+            }
+            _ => Action::Stay,
+        }
+    }
+
+    fn ask_sort(&mut self) {
+        if self.total_checked() == 0 {
+            self.notice = Some("Rien à trier.".to_owned());
+        } else {
+            self.modal = Some(Modal::Sort);
+        }
+    }
+
+    /// Coche ou décoche le mail choisi, ou tout le dossier.
+    fn toggle(&mut self) {
+        let section = self.selected_section();
+        // « Sans règle » ne bouge jamais : rien à cocher.
+        let Some(group) = self.plan.groups.get(section) else {
+            return;
+        };
+        match self.focus {
+            Pane::Emails => {
+                let selected = self.emails.selected();
+                if let Some(email) = selected.and_then(|index| group.emails.get(index))
+                    && !self.unchecked.remove(&email.id)
+                {
+                    self.unchecked.insert(email.id.clone());
+                }
+            }
+            Pane::Folders => {
+                let any_checked = group
+                    .emails
+                    .iter()
+                    .any(|email| !self.unchecked.contains(&email.id));
+                for email in &group.emails {
+                    if any_checked {
+                        self.unchecked.insert(email.id.clone());
+                    } else {
+                        self.unchecked.remove(&email.id);
+                    }
+                }
+            }
+        }
     }
 
     fn scroll(&mut self, delta: isize) {
@@ -113,43 +249,109 @@ fn moved(current: usize, delta: isize, count: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use application::{
+        Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, Target, plan_sort,
+    };
+    use domain::{Category, Matcher, Rule, RuleSet};
+
     use super::*;
 
-    fn app() -> App {
-        let email = |id: &str| Email {
+    fn email(id: &str, sender: &str) -> Email {
+        Email {
             id: id.into(),
-            sender: "a@b.fr".into(),
+            sender: sender.into(),
             sender_name: String::new(),
             subject: String::new(),
-        };
-        App::new(
-            "perso",
-            SortPlan {
-                groups: Vec::new(),
-                folders_to_create: Vec::new(),
-                unmatched: vec![email("1"), email("2")],
-            },
-        )
+        }
     }
 
-    #[test]
-    fn the_cursor_stays_inside_the_list() {
-        let mut app = app();
+    struct FakeMailbox;
+
+    impl MailProvider for FakeMailbox {
+        async fn latest(&self, _: usize) -> Result<Vec<Email>, MailError> {
+            Ok(vec![
+                email("1", "a@voyage.fr"),
+                email("2", "b@voyage.fr"),
+                email("3", "c@jeux.fr"),
+                email("4", "d@inconnu.fr"),
+            ])
+        }
+    }
+
+    impl MailOrganizer for FakeMailbox {
+        async fn folders(&self) -> Result<Vec<Folder>, MailError> {
+            Ok(Vec::new())
+        }
+
+        async fn create_folder(&self, _: &str) -> Result<Folder, MailError> {
+            unreachable!("préparer le plan ne crée rien")
+        }
+
+        async fn move_email(&self, _: &str, _: Target<'_>) -> Result<MoveOutcome, MailError> {
+            unreachable!("préparer le plan ne déplace rien")
+        }
+    }
+
+    /// Deux dossiers, dans l'ordre Jeux puis Voyage, et un mail sans règle.
+    async fn app() -> App {
+        let rule = |domain: &str, category: &str| Rule {
+            matcher: Matcher::Domain(domain.into()),
+            category: Category(category.into()),
+        };
+        let rules = RuleSet::new(vec![rule("voyage.fr", "Voyage"), rule("jeux.fr", "Jeux")]);
+        let plan = plan_sort(&FakeMailbox, &FakeMailbox, &rules, 10)
+            .await
+            .unwrap();
+        App::new("perso", plan)
+    }
+
+    #[tokio::test]
+    async fn the_cursor_stays_inside_the_list() {
+        let mut app = app().await;
         app.handle(KeyCode::Right);
 
         app.handle(KeyCode::PageDown);
-        assert_eq!(app.emails.selected(), Some(1));
-        app.handle(KeyCode::PageUp);
         assert_eq!(app.emails.selected(), Some(0));
+        app.handle(KeyCode::Left);
+        app.handle(KeyCode::PageDown);
+        assert_eq!(app.selected_section(), 2);
     }
 
-    #[test]
-    fn escape_goes_back_one_level_at_a_time() {
-        let mut app = app();
+    #[tokio::test]
+    async fn escape_goes_back_one_level_at_a_time() {
+        let mut app = app().await;
         app.handle(KeyCode::Right);
 
         assert_eq!(app.handle(KeyCode::Esc), Action::Stay);
         assert_eq!(app.handle(KeyCode::Esc), Action::Back);
         assert_eq!(app.handle(KeyCode::Char('q')), Action::Quit);
+    }
+
+    #[tokio::test]
+    async fn unchecked_emails_stay_out_of_the_plan() {
+        let mut app = app().await;
+        // Tout le dossier Jeux, puis le premier mail de Voyage.
+        app.handle(KeyCode::Char(' '));
+        app.handle(KeyCode::Down);
+        app.handle(KeyCode::Right);
+        app.handle(KeyCode::Char(' '));
+        assert_eq!(app.total_checked(), 1);
+
+        let plan = app.into_plan();
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].emails[0].id, "2");
+    }
+
+    #[tokio::test]
+    async fn sorting_needs_a_confirmation() {
+        let mut app = app().await;
+
+        assert_eq!(app.handle(KeyCode::Char('s')), Action::Stay);
+        assert_eq!(app.handle(KeyCode::Esc), Action::Stay);
+        assert!(app.modal.is_none());
+
+        app.handle(KeyCode::Char('s'));
+        assert_eq!(app.handle(KeyCode::Enter), Action::Sort);
     }
 }

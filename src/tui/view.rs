@@ -4,10 +4,10 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap,
+    Block, BorderType, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph, Tabs, Wrap,
 };
 
-use super::app::{App, Pane};
+use super::app::{App, Modal, Pane};
 use super::labels::Labels;
 use crate::printable;
 
@@ -23,8 +23,21 @@ const BANNER: &str = r"
 const MAX_WIDTH: u16 = 180;
 const MAX_HEIGHT: u16 = 50;
 
-const HOME_HELP: &str = " ↑↓ choisir   Entrée ouvrir   q quitter";
-const FOLDERS_HELP: &str = " ↑↓ naviguer  → mails  ← dossiers  Tab boîte suivante  r relire  Échap accueil  q quitter  * à créer";
+/// Chaque aide : la touche, affichée en gras, puis ce qu'elle fait.
+const HOME_HELP: &[(&str, &str)] = &[("↑↓", "choisir"), ("Entrée", "ouvrir"), ("q", "quitter")];
+const FOLDERS_HELP: &[(&str, &str)] = &[
+    ("↑↓ → ←", "naviguer"),
+    ("Espace", "cocher"),
+    ("s", "trier"),
+    ("u", "annuler"),
+    ("Tab", "boîte"),
+    ("r", "relire"),
+    ("Échap", "accueil"),
+    ("q", "quitter"),
+    ("*", "à créer"),
+];
+const LOADING_HELP: &[(&str, &str)] = &[("Échap", "accueil"), ("q", "quitter")];
+const CONFIRM_HELP: &[(&str, &str)] = &[("Entrée", "confirmer"), ("Échap", "annuler")];
 
 pub fn home(
     frame: &mut Frame,
@@ -71,12 +84,13 @@ pub fn home(
             .wrap(Wrap { trim: true });
         frame.render_widget(text, error);
     }
-    frame.render_widget(Paragraph::new(HOME_HELP), help);
+    frame.render_widget(Paragraph::new(keys(HOME_HELP)), help);
 }
 
-pub fn loading(frame: &mut Frame, account: &str, done: usize, total: usize) {
+pub fn loading(frame: &mut Frame, title: &str, done: usize, total: usize, cancellable: bool) {
     let [body, help] = with_help(canvas(frame));
-    let bar = body.centered(Constraint::Length(100), Constraint::Length(3));
+    // Cinq lignes : le cadre, une marge, la barre, une marge, le cadre.
+    let bar = body.centered(Constraint::Length(100), Constraint::Length(5));
 
     // Le total n'est connu qu'après la connexion et la liste des mails.
     let (ratio, label) = if total == 0 {
@@ -86,12 +100,21 @@ pub fn loading(frame: &mut Frame, account: &str, done: usize, total: usize) {
         (ratio, format!("{done}/{total}"))
     };
     let gauge = Gauge::default()
-        .block(Block::bordered().title(format!("{account} : lecture des mails")))
+        .block(
+            Block::bordered()
+                .padding(Padding::symmetric(2, 1))
+                .title(title.to_owned()),
+        )
         .gauge_style(Style::new().fg(Color::Yellow))
         .ratio(ratio)
         .label(label);
     frame.render_widget(gauge, bar);
-    frame.render_widget(Paragraph::new(" Échap accueil   q quitter"), help);
+    let hint = if cancellable {
+        keys(LOADING_HELP)
+    } else {
+        Line::raw(" En cours, ne ferme pas le terminal")
+    };
+    frame.render_widget(Paragraph::new(hint), help);
 }
 
 pub fn folders(
@@ -119,19 +142,31 @@ pub fn folders(
         .map(|index| {
             let (name, emails) = app.section(index);
             let new = if app.is_new_folder(name) { " *" } else { "" };
-            format!("{name} ({}){new}", emails.len())
+            let checked = app.checked_count(index);
+            // « 162/164 » quand une partie est décochée.
+            if index < app.group_count() && checked < emails.len() {
+                format!("{name} ({checked}/{}){new}", emails.len())
+            } else {
+                format!("{name} ({}){new}", emails.len())
+            }
         })
         .collect();
     let widget = list(names, app.account.clone(), app.focus == Pane::Folders);
     frame.render_stateful_widget(widget, left, &mut app.folders);
 
-    let (name, emails) = app.section(app.selected_section());
+    let selected = app.selected_section();
+    let (name, emails) = app.section(selected);
     let title = format!("{name} : {} mails", emails.len());
     let lines: Vec<String> = emails
         .iter()
         .map(|email| {
+            let mark = match (selected < app.group_count(), app.is_checked(email)) {
+                (false, _) => "",
+                (true, true) => "[x] ",
+                (true, false) => "[ ] ",
+            };
             format!(
-                "{} : {}",
+                "{mark}{} : {}",
                 printable(&email.sender),
                 printable(&email.subject)
             )
@@ -140,7 +175,81 @@ pub fn folders(
     let widget = list(lines, title, app.focus == Pane::Emails);
     frame.render_stateful_widget(widget, right, &mut app.emails);
 
-    frame.render_widget(Paragraph::new(FOLDERS_HELP), help);
+    match &app.notice {
+        Some(notice) => {
+            let style = Style::new().fg(Color::Yellow);
+            frame.render_widget(Paragraph::new(printable(notice)).style(style), help);
+        }
+        None => frame.render_widget(Paragraph::new(keys(FOLDERS_HELP)), help),
+    }
+    if let Some(modal) = app.modal {
+        confirm(frame, app, modal);
+    }
+}
+
+/// Une ligne d'aide, les touches en gras.
+fn keys(help: &[(&'static str, &'static str)]) -> Line<'static> {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let spans: Vec<Span> = help
+        .iter()
+        .flat_map(|&(key, action)| {
+            [
+                Span::styled(format!(" {key}"), bold),
+                Span::raw(format!(" {action}  ")),
+            ]
+        })
+        .collect();
+    Line::from(spans)
+}
+
+/// La question posée par-dessus l'écran.
+fn confirm(frame: &mut Frame, app: &App, modal: Modal) {
+    let (title, lines) = match modal {
+        Modal::Sort => (format!(" Trier « {} » ? ", app.account), sort_summary(app)),
+        Modal::Undo(count) => (
+            " Annuler le dernier tri ? ".to_owned(),
+            vec![
+                String::new(),
+                format!(" {count} mails reviendront dans la boîte de réception."),
+                String::new(),
+            ],
+        ),
+    };
+    let height = lines.len() as u16 + 2;
+    let area = frame
+        .area()
+        .centered(Constraint::Length(70), Constraint::Length(height));
+    let block = Block::bordered()
+        .title(title)
+        // En bordure basse : visible même si la liste est trop haute pour l'écran.
+        .title_bottom(keys(CONFIRM_HELP))
+        .border_style(Style::new().fg(Color::Yellow));
+    // `Clear` efface ce qui se trouve dessous.
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines.join("\n")).block(block), area);
+}
+
+fn sort_summary(app: &App) -> Vec<String> {
+    let mut lines: Vec<String> = (0..app.group_count())
+        .filter_map(|index| {
+            let count = app.checked_count(index);
+            let (name, _) = app.section(index);
+            let new = if app.is_new_folder(name) {
+                "(à créer)"
+            } else {
+                ""
+            };
+            (count > 0).then(|| format!(" {name:<28}{count:>5}  {new}"))
+        })
+        .collect();
+    lines.push(String::new());
+    lines.push(format!(" {} mails à déplacer", app.total_checked()));
+    lines.push(format!(
+        " Restent en place : {} décochés, {} sans règle",
+        app.unchecked_count(),
+        app.unmatched_count()
+    ));
+    lines
 }
 
 fn color(provider: Provider) -> Style {
