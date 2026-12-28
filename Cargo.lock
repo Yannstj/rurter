@@ -2409,6 +2409,7 @@ name = "store-sqlite"
 version = "0.1.0"
 dependencies = [
  "application",
+ "domain",
  "rusqlite",
  "tempfile",
 ]

@@ -19,6 +19,7 @@ Everything stays on your machine, or in the Docker volume if you use Docker:
 
 - your sign-in session (access and refresh tokens), in an unencrypted file readable only by you;
 - a history of moved emails (message identifier, sender, subject, folder, date), used by `history` and `undo`;
+- the sender and subject of the Gmail messages it has read, so that it does not download them again. They are kept in an unencrypted database readable only by you, and dropped once the messages have left your inbox and the whole inbox is read again. `rurter forget --account <name>` erases them at once;
 - your sorting rules, in files you write.
 
 ## Deleting your data

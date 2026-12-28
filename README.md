@@ -71,6 +71,7 @@ For Docker, sign in with `just docker-login --mailbox gmail`, then add `COMPOSE_
 | `list` | Shows the latest emails and their category | No |
 | `senders` | Shows the most frequent senders | No |
 | `history` | Shows the latest moved emails | No |
+| `forget` | Erases the emails kept locally to avoid downloading them again | No |
 | `undo --dry-run` | Shows what `undo` would bring back | No |
 | `undo` | Moves the emails of the last sort back to the inbox | Yes |
 | `sort --dry-run` | Shows the folders to create and the emails to move | No |

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 application = { version = "0.1.0", path = "../../application" }
+domain = { version = "0.1.0", path = "../../domain" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [dev-dependencies]

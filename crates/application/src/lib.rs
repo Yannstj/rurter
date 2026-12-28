@@ -1,5 +1,6 @@
 mod access;
 mod account;
+mod cache;
 mod decision;
 mod inbox;
 mod login;
@@ -13,6 +14,7 @@ mod user;
 
 pub use access::{AccessError, access_token};
 pub use account::{Account, AccountName, InvalidAccount};
+pub use cache::{EmailCache, NoCache};
 pub use decision::{Decision, Source};
 pub use inbox::{ListedEmail, list_inbox};
 pub use login::{LoginError, login};

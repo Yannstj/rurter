@@ -23,7 +23,7 @@ use mail::AnyMailbox;
 use oauth::OAuthAuthenticator;
 use outlook::OutlookMailbox;
 use progress::TerminalProgress;
-use store_sqlite::SqliteDecisionStore;
+use store_sqlite::{SqliteDecisionStore, SqliteEmailCache};
 use token_file::FileTokenStore;
 
 #[derive(Parser)]
@@ -100,6 +100,8 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Effacer les mails gardés sur ce Mac pour ne pas les retélécharger
+    Forget,
     /// Trier en continu, à intervalle régulier (Ctrl+C pour arrêter)
     Watch {
         /// Minutes entre deux tris
@@ -165,6 +167,13 @@ async fn main() -> Result<()> {
         }
         Command::Senders { limit, top, rules } => {
             senders(&store, &user, &account, limit, top, &rules_for(rules)?).await?
+        }
+        Command::Forget => {
+            let count = email_cache(&user, &account)?.clear()?;
+            println!(
+                "{count} mails oubliés pour le compte « {} ».",
+                account.name()
+            );
         }
         Command::History { limit } => history(&user, &account, limit)?,
         Command::Undo { dry_run } => undo(&store, &user, &account, dry_run).await?,
@@ -321,6 +330,11 @@ async fn undo(
     Ok(())
 }
 
+fn email_cache(user: &UserId, account: &Account) -> Result<SqliteEmailCache> {
+    let path = data_dir()?.join("rurter.db");
+    Ok(SqliteEmailCache::open(&path, user, account)?)
+}
+
 fn decision_store() -> Result<SqliteDecisionStore> {
     Ok(SqliteDecisionStore::open(&data_dir()?.join("rurter.db"))?)
 }
@@ -393,7 +407,11 @@ async fn mailbox_reporting(
     let token = application::access_token(&authenticator(provider)?, store, user, account).await?;
     Ok(match provider {
         Provider::Outlook => AnyMailbox::Outlook(OutlookMailbox::new(token).reporting(progress)),
-        Provider::Gmail => AnyMailbox::Gmail(GmailMailbox::new(token).reporting(progress)),
+        Provider::Gmail => AnyMailbox::Gmail(
+            GmailMailbox::new(token)
+                .reporting(progress)
+                .caching(Arc::new(email_cache(user, account)?)),
+        ),
     })
 }
 

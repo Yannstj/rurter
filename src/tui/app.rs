@@ -19,6 +19,9 @@ pub enum Action {
     Stay,
     Back,
     Quit,
+    Next,
+    Previous,
+    Reload,
 }
 
 /// Ce que l'écran affiche et où se trouve le curseur.
@@ -65,6 +68,9 @@ impl App {
     pub fn handle(&mut self, key: KeyCode) -> Action {
         match key {
             KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Tab => return Action::Next,
+            KeyCode::BackTab => return Action::Previous,
+            KeyCode::Char('r') => return Action::Reload,
             // Depuis les mails, Échap revient d'abord aux dossiers.
             KeyCode::Esc if self.focus == Pane::Folders => return Action::Back,
             KeyCode::Up | KeyCode::Char('k') => self.scroll(-1),

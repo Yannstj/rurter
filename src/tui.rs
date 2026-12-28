@@ -3,6 +3,8 @@ mod labels;
 mod loading;
 mod view;
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -37,7 +39,7 @@ async fn navigate(
     terminal: &mut DefaultTerminal,
     store: &FileTokenStore,
     user: &UserId,
-    mut opened: Option<Account>,
+    opened: Option<Account>,
     limit: usize,
     rules: Option<&Path>,
 ) -> Result<()> {
@@ -47,10 +49,13 @@ async fn navigate(
     let labels = Labels::load(&personal_file("labels.toml")?)?;
     let mut cursor = ListState::default().with_selected(Some(0));
     let mut failure = None;
+    // Les boîtes déjà lues pendant cette session : y revenir est immédiat.
+    let mut read: HashMap<usize, App> = HashMap::new();
+    let mut next = opened.and_then(|opened| accounts.iter().position(|a| *a == opened));
 
     loop {
-        let account = match opened.take() {
-            Some(account) => account,
+        let index = match next.take() {
+            Some(index) => index,
             None => match home(
                 terminal,
                 &accounts,
@@ -58,35 +63,56 @@ async fn navigate(
                 &mut cursor,
                 failure.as_deref(),
             )? {
-                Some(account) => account,
+                Some(index) => index,
                 None => return Ok(()),
             },
         };
         failure = None;
+        cursor.select(Some(index));
 
-        let label = labels.of(&account);
-        match loading::load(terminal, store, user, &account, &label, limit, rules).await {
-            Ok(Loaded::Ready(app)) => {
-                if browse(terminal, app)? == Action::Quit {
-                    return Ok(());
+        let account = &accounts[index];
+        // `Entry` : la case de cette boîte, à remplir seulement si elle est vide.
+        if let Entry::Vacant(slot) = read.entry(index) {
+            let label = labels.of(account);
+            match loading::load(terminal, store, user, account, &label, limit, rules).await {
+                Ok(Loaded::Ready(app)) => {
+                    slot.insert(app);
+                }
+                Ok(Loaded::Back) => continue,
+                Ok(Loaded::Quit) => return Ok(()),
+                // Affichée sur l'accueil : une boîte en panne n'empêche pas d'en ouvrir une autre.
+                Err(error) => {
+                    failure = Some(format!("{label} : {error:#}"));
+                    continue;
                 }
             }
-            Ok(Loaded::Back) => {}
-            Ok(Loaded::Quit) => return Ok(()),
-            // Affichée sur l'accueil : une boîte en panne n'empêche pas d'en ouvrir une autre.
-            Err(error) => failure = Some(format!("{label} : {error:#}")),
+        }
+        let Some(app) = read.get_mut(&index) else {
+            continue;
+        };
+
+        let count = accounts.len();
+        match browse(terminal, app, &accounts, &labels, index)? {
+            Action::Quit => return Ok(()),
+            Action::Next => next = Some((index + 1) % count),
+            Action::Previous => next = Some((index + count - 1) % count),
+            Action::Reload => {
+                read.remove(&index);
+                next = Some(index);
+            }
+            Action::Back | Action::Stay => {}
         }
     }
 }
 
-/// Le compte choisi, ou `None` pour quitter.
+/// La position du compte choisi, ou `None` pour quitter.
 fn home(
     terminal: &mut DefaultTerminal,
     accounts: &[Account],
     labels: &Labels,
     cursor: &mut ListState,
     failure: Option<&str>,
-) -> Result<Option<Account>> {
+) -> Result<Option<usize>> {
     loop {
         terminal.draw(|frame| view::home(frame, accounts, labels, cursor, failure))?;
         match next_key()? {
@@ -94,8 +120,9 @@ fn home(
             Some(KeyCode::Up | KeyCode::Char('k')) => cursor.select_previous(),
             Some(KeyCode::Down | KeyCode::Char('j')) => cursor.select_next(),
             Some(KeyCode::Enter) => {
-                if let Some(account) = cursor.selected().and_then(|index| accounts.get(index)) {
-                    return Ok(Some(account.clone()));
+                let chosen = cursor.selected().filter(|&index| index < accounts.len());
+                if chosen.is_some() {
+                    return Ok(chosen);
                 }
             }
             _ => {}
@@ -104,9 +131,15 @@ fn home(
 }
 
 /// Redessine tout l'écran, puis attend une touche.
-fn browse(terminal: &mut DefaultTerminal, mut app: App) -> Result<Action> {
+fn browse(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    accounts: &[Account],
+    labels: &Labels,
+    current: usize,
+) -> Result<Action> {
     loop {
-        terminal.draw(|frame| view::folders(frame, &mut app))?;
+        terminal.draw(|frame| view::folders(frame, app, accounts, labels, current))?;
         if let Some(key) = next_key()? {
             let action = app.handle(key);
             if action != Action::Stay {

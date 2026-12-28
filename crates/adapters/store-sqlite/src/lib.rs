@@ -1,9 +1,12 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use application::{Account, Decision, DecisionStore, Source, StoreError, UserId};
+use application::{Account, Decision, DecisionStore, EmailCache, Source, StoreError, UserId};
+use domain::Email;
 use rusqlite::{Connection, Row, params};
 
 const SCHEMA: &str = "
@@ -22,6 +25,18 @@ const SCHEMA: &str = "
         mailbox     TEXT NOT NULL DEFAULT 'outlook'
     )";
 
+/// Les mails déjà lus, voir `EmailCache`.
+const EMAILS_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS emails (
+        user_id     TEXT NOT NULL,
+        account     TEXT NOT NULL,
+        email_id    TEXT NOT NULL,
+        sender      TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        subject     TEXT NOT NULL,
+        PRIMARY KEY (user_id, account, email_id)
+    )";
+
 /// Colonnes ajoutées après la première version, pour mettre à niveau les bases existantes.
 const ADDED_COLUMNS: [(&str, &str); 3] = [
     ("run_id", "INTEGER NOT NULL DEFAULT 0"),
@@ -38,25 +53,9 @@ pub struct SqliteDecisionStore {
 
 impl SqliteDecisionStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        if let Some(parent) = path.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(store_error)?;
-        }
-        // La base contient des objets de mails : créée lisible par son seul propriétaire.
-        OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(store_error)?;
-
-        let connection = Connection::open(path).map_err(store_error)?;
-        connection.execute(SCHEMA, []).map_err(store_error)?;
-        migrate(&connection).map_err(store_error)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection: connect(path)?,
+        })
     }
 
     /// `filter` est toujours un texte écrit ici, jamais une donnée extérieure.
@@ -75,6 +74,29 @@ impl SqliteDecisionStore {
         // Une liste de `Result` se rassemble en un seul `Result` : la première erreur l'emporte.
         rows.collect::<Result<_, _>>().map_err(store_error)
     }
+}
+
+fn connect(path: &Path) -> Result<Connection, StoreError> {
+    if let Some(parent) = path.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(store_error)?;
+    }
+    // La base contient des objets de mails : créée lisible par son seul propriétaire.
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(store_error)?;
+
+    let connection = Connection::open(path).map_err(store_error)?;
+    connection.execute(SCHEMA, []).map_err(store_error)?;
+    migrate(&connection).map_err(store_error)?;
+    connection.execute(EMAILS_SCHEMA, []).map_err(store_error)?;
+    Ok(connection)
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
@@ -163,6 +185,102 @@ impl DecisionStore for SqliteDecisionStore {
     }
 }
 
+pub struct SqliteEmailCache {
+    // `Mutex` : la connexion SQLite ne se partage pas entre threads sans lui.
+    connection: Mutex<Connection>,
+    user: String,
+    account: String,
+}
+
+impl SqliteEmailCache {
+    pub fn open(path: &Path, user: &UserId, account: &Account) -> Result<Self, StoreError> {
+        Ok(Self {
+            connection: Mutex::new(connect(path)?),
+            user: user.as_str().to_owned(),
+            account: account.name().to_owned(),
+        })
+    }
+
+    /// Efface tous les mails gardés pour ce compte, et dit combien.
+    pub fn clear(&self) -> Result<usize, StoreError> {
+        self.lock()?
+            .execute(
+                "DELETE FROM emails WHERE user_id = ?1 AND account = ?2",
+                params![self.user, self.account],
+            )
+            .map_err(store_error)
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
+        self.connection.lock().map_err(store_error)
+    }
+}
+
+impl EmailCache for SqliteEmailCache {
+    fn known(&self) -> Result<HashMap<String, Email>, StoreError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT email_id, sender, sender_name, subject FROM emails
+                 WHERE user_id = ?1 AND account = ?2",
+            )
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map(params![self.user, self.account], |row| {
+                let email = Email {
+                    id: row.get(0)?,
+                    sender: row.get(1)?,
+                    sender_name: row.get(2)?,
+                    subject: row.get(3)?,
+                };
+                Ok((email.id.clone(), email))
+            })
+            .map_err(store_error)?;
+        rows.collect::<Result<_, _>>().map_err(store_error)
+    }
+
+    fn remember(&self, email: &Email) -> Result<(), StoreError> {
+        self.lock()?
+            .execute(
+                "INSERT OR REPLACE INTO emails
+                 (user_id, account, email_id, sender, sender_name, subject)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    self.user,
+                    self.account,
+                    email.id,
+                    email.sender,
+                    email.sender_name,
+                    email.subject
+                ],
+            )
+            .map_err(store_error)?;
+        Ok(())
+    }
+
+    fn keep_only(&self, ids: &[String]) -> Result<(), StoreError> {
+        let kept: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let gone: Vec<String> = self
+            .known()?
+            .into_keys()
+            .filter(|id| !kept.contains(id.as_str()))
+            .collect();
+
+        let mut connection = self.lock()?;
+        // Une transaction : une seule écriture sur le disque pour toutes les lignes.
+        let transaction = connection.transaction().map_err(store_error)?;
+        for id in gone {
+            transaction
+                .execute(
+                    "DELETE FROM emails WHERE user_id = ?1 AND account = ?2 AND email_id = ?3",
+                    params![self.user, self.account, id],
+                )
+                .map_err(store_error)?;
+        }
+        transaction.commit().map_err(store_error)
+    }
+}
+
 fn to_decision(row: &Row) -> rusqlite::Result<Decision> {
     let source = match row.get::<_, String>(4)?.as_str() {
         "rule" => Source::Rule,
@@ -235,6 +353,33 @@ mod tests {
         assert_eq!(store.history(&user, &outlook(), 1).unwrap().len(), 1);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn caches_emails_per_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rurter.db");
+        let user = UserId::local();
+        let cache = SqliteEmailCache::open(&path, &user, &outlook()).unwrap();
+        let gmail = Account::default_for(Provider::Gmail);
+        let other = SqliteEmailCache::open(&path, &user, &gmail).unwrap();
+        let email = |id: &str| Email {
+            id: id.into(),
+            sender: "a@b.fr".into(),
+            sender_name: "A".into(),
+            subject: "Objet".into(),
+        };
+        cache.remember(&email("1")).unwrap();
+        cache.remember(&email("2")).unwrap();
+        other.remember(&email("1")).unwrap();
+
+        cache.keep_only(&["2".to_owned()]).unwrap();
+
+        let known = cache.known().unwrap();
+        assert_eq!(known.len(), 1);
+        assert_eq!(known["2"].sender_name, "A");
+        assert_eq!(other.clear().unwrap(), 1);
+        assert_eq!(cache.known().unwrap().len(), 1);
     }
 
     #[test]

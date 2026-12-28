@@ -3,7 +3,9 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap,
+};
 
 use super::app::{App, Pane};
 use super::labels::Labels;
@@ -22,8 +24,7 @@ const MAX_WIDTH: u16 = 180;
 const MAX_HEIGHT: u16 = 50;
 
 const HOME_HELP: &str = " ↑↓ choisir   Entrée ouvrir   q quitter";
-const FOLDERS_HELP: &str =
-    " ↑↓ naviguer   → mails   ← dossiers   Échap accueil   q quitter   * à créer   (lecture seule)";
+const FOLDERS_HELP: &str = " ↑↓ naviguer  → mails  ← dossiers  Tab boîte suivante  r relire  Échap accueil  q quitter  * à créer";
 
 pub fn home(
     frame: &mut Frame,
@@ -55,13 +56,9 @@ pub fn home(
     } else {
         // Une `Line` faite de plusieurs `Span` : chaque morceau a sa couleur.
         let lines = accounts.iter().map(|account| {
-            let color = match account.provider() {
-                Provider::Outlook => Color::Blue,
-                Provider::Gmail => Color::Green,
-            };
             Line::from(vec![
                 Span::raw(format!("{:<16}", labels.of(account))),
-                Span::styled(account.provider().name(), Style::new().fg(color)),
+                Span::styled(account.provider().name(), color(account.provider())),
             ])
         });
         let list = list(lines, "Choisis une boîte mail".to_owned(), true);
@@ -97,8 +94,24 @@ pub fn loading(frame: &mut Frame, account: &str, done: usize, total: usize) {
     frame.render_widget(Paragraph::new(" Échap accueil   q quitter"), help);
 }
 
-pub fn folders(frame: &mut Frame, app: &mut App) {
-    let [main, help] = with_help(canvas(frame));
+pub fn folders(
+    frame: &mut Frame,
+    app: &mut App,
+    accounts: &[Account],
+    labels: &Labels,
+    current: usize,
+) {
+    let [body, help] = with_help(canvas(frame));
+    let [tabs, main] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
+    // Un onglet par boîte, à la couleur de son fournisseur.
+    let titles = accounts
+        .iter()
+        .map(|account| Line::styled(labels.of(account), color(account.provider())));
+    let bar = Tabs::new(titles)
+        .select(current)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+    frame.render_widget(bar, tabs);
+
     let [left, right] =
         Layout::horizontal([Constraint::Length(32), Constraint::Min(0)]).areas(main);
 
@@ -128,6 +141,13 @@ pub fn folders(frame: &mut Frame, app: &mut App) {
     frame.render_stateful_widget(widget, right, &mut app.emails);
 
     frame.render_widget(Paragraph::new(FOLDERS_HELP), help);
+}
+
+fn color(provider: Provider) -> Style {
+    Style::new().fg(match provider {
+        Provider::Outlook => Color::Blue,
+        Provider::Gmail => Color::Green,
+    })
 }
 
 /// Dessine le cadre de l'application, centré, et rend la place disponible dedans.

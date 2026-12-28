@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use application::{
-    Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, NoProgress, Progress, Step, Target,
+    EmailCache, Folder, MailError, MailOrganizer, MailProvider, MoveOutcome, NoCache, NoProgress,
+    Progress, Step, StoreError, Target,
 };
 use domain::Email;
 use reqwest::{RequestBuilder, Response, StatusCode};
@@ -22,6 +23,7 @@ pub struct GmailMailbox {
     backoff: Duration,
     // `Arc<dyn …>` : n'importe quel affichage, partagé sans être copié.
     progress: Arc<dyn Progress>,
+    cache: Arc<dyn EmailCache>,
 }
 
 #[derive(Deserialize)]
@@ -116,11 +118,18 @@ impl GmailMailbox {
             http: reqwest::Client::new(),
             backoff: Duration::from_secs(1),
             progress: Arc::new(NoProgress),
+            cache: Arc::new(NoCache),
         }
     }
 
     pub fn reporting(mut self, progress: Arc<dyn Progress>) -> Self {
         self.progress = progress;
+        self
+    }
+
+    /// Les mails déjà dans `cache` ne sont pas redemandés à Google.
+    pub fn caching(mut self, cache: Arc<dyn EmailCache>) -> Self {
+        self.cache = cache;
         self
     }
 
@@ -209,13 +218,30 @@ impl MailProvider for GmailMailbox {
                 break;
             }
         }
+        // Toute la boîte a été listée : ce qui n'y est plus peut être oublié.
+        let whole_inbox = limit > 0 && page_token.is_none() && ids.len() <= limit;
         ids.truncate(limit);
+        if whole_inbox {
+            self.cache.keep_only(&ids).map_err(cache_error)?;
+        }
+        let mut known = self.cache.known().map_err(cache_error)?;
 
         // La liste ne donne que des identifiants : chaque mail demande une requête.
         let mut emails = Vec::with_capacity(ids.len());
         let total = ids.len();
         for (index, id) in ids.into_iter().enumerate() {
-            emails.extend(self.message(&id).await?);
+            let email = match known.remove(&id) {
+                Some(email) => Some(email),
+                None => {
+                    let email = self.message(&id).await?;
+                    // Gardé aussitôt : une lecture interrompue reprendra où elle en était.
+                    if let Some(email) = &email {
+                        self.cache.remember(email).map_err(cache_error)?;
+                    }
+                    email
+                }
+            };
+            emails.extend(email);
             self.progress.advance(Step::Reading, index + 1, total);
         }
         Ok(emails)
@@ -281,6 +307,10 @@ fn checked(response: Response) -> Result<Response, MailError> {
     response.error_for_status().map_err(mail_error)
 }
 
+fn cache_error(error: StoreError) -> MailError {
+    MailError(error.to_string())
+}
+
 fn mail_error(error: reqwest::Error) -> MailError {
     MailError(error.without_url().to_string())
 }
@@ -289,6 +319,8 @@ fn mail_error(error: reqwest::Error) -> MailError {
 mod tests {
     use wiremock::matchers::{body_json, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use std::collections::HashMap;
 
     use super::*;
 
@@ -335,6 +367,44 @@ mod tests {
         assert_eq!(emails.len(), 1);
         assert_eq!(emails[0].sender, "a@sncf.fr");
         assert_eq!(emails[0].subject, "Billet");
+    }
+
+    struct OneKnownEmail;
+
+    impl EmailCache for OneKnownEmail {
+        fn known(&self) -> Result<HashMap<String, Email>, StoreError> {
+            let email = Email {
+                id: "1".into(),
+                sender: "a@b.fr".into(),
+                sender_name: String::new(),
+                subject: String::new(),
+            };
+            Ok(HashMap::from([(email.id.clone(), email)]))
+        }
+
+        fn remember(&self, _: &Email) -> Result<(), StoreError> {
+            unreachable!("rien de nouveau à garder")
+        }
+
+        fn keep_only(&self, ids: &[String]) -> Result<(), StoreError> {
+            assert_eq!(ids, ["1"]);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_download_a_known_email() {
+        let server = MockServer::start().await;
+        Mock::given(path("/messages"))
+            .respond_with(ok(json!({"messages": [{"id": "1"}]})))
+            .mount(&server)
+            .await;
+
+        // Aucune réponse prévue pour `/messages/1` : le demander ne donnerait rien.
+        let mailbox = mailbox(&server).caching(Arc::new(OneKnownEmail));
+        let emails = mailbox.latest(10).await.unwrap();
+
+        assert_eq!(emails[0].sender, "a@b.fr");
     }
 
     #[tokio::test]
