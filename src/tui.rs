@@ -55,6 +55,8 @@ async fn navigate(
     // Le résultat d'un tri, affiché une fois la boîte relue.
     let mut notice = None;
     let mut next = opened.and_then(|opened| accounts.iter().position(|a| *a == opened));
+    // Demandé depuis l'accueil : ouvrir la boîte directement sur ses expéditeurs.
+    let mut senders = false;
 
     loop {
         let index = match next.take() {
@@ -66,7 +68,10 @@ async fn navigate(
                 &mut cursor,
                 failure.as_deref(),
             )? {
-                Some(index) => index,
+                Some(choice) => {
+                    senders = choice.senders;
+                    choice.index
+                }
                 None => return Ok(()),
             },
         };
@@ -95,6 +100,11 @@ async fn navigate(
         let Some(app) = read.get_mut(&index) else {
             continue;
         };
+
+        // `take` rend la valeur et remet `false` : la demande ne sert qu'une fois.
+        if std::mem::take(&mut senders) {
+            app.open_senders(true);
+        }
 
         let count = accounts.len();
         match browse(terminal, app, &accounts, &labels, index)? {
@@ -131,24 +141,30 @@ async fn navigate(
     }
 }
 
-/// La position du compte choisi, ou `None` pour quitter.
+/// La boîte choisie sur l'accueil, et ce qu'on veut y voir.
+struct Choice {
+    index: usize,
+    senders: bool,
+}
+
+/// `None` pour quitter.
 fn home(
     terminal: &mut DefaultTerminal,
     accounts: &[Account],
     labels: &Labels,
     cursor: &mut ListState,
     failure: Option<&str>,
-) -> Result<Option<usize>> {
+) -> Result<Option<Choice>> {
     loop {
         terminal.draw(|frame| view::home(frame, accounts, labels, cursor, failure))?;
         match next_key()? {
             Some(KeyCode::Char('q') | KeyCode::Esc) => return Ok(None),
             Some(KeyCode::Up | KeyCode::Char('k')) => cursor.select_previous(),
             Some(KeyCode::Down | KeyCode::Char('j')) => cursor.select_next(),
-            Some(KeyCode::Enter) => {
-                let chosen = cursor.selected().filter(|&index| index < accounts.len());
-                if chosen.is_some() {
-                    return Ok(chosen);
+            Some(key @ (KeyCode::Enter | KeyCode::Char('e'))) => {
+                if let Some(index) = cursor.selected().filter(|&index| index < accounts.len()) {
+                    let senders = key == KeyCode::Char('e');
+                    return Ok(Some(Choice { index, senders }));
                 }
             }
             _ => {}
@@ -165,7 +181,13 @@ fn browse(
     current: usize,
 ) -> Result<Action> {
     loop {
-        terminal.draw(|frame| view::folders(frame, app, accounts, labels, current))?;
+        terminal.draw(|frame| {
+            if app.senders.is_some() {
+                view::senders(frame, app, &labels.of(&accounts[current]));
+            } else {
+                view::folders(frame, app, accounts, labels, current);
+            }
+        })?;
         if let Some(key) = next_key()? {
             let action = app.handle(key);
             if action != Action::Stay {

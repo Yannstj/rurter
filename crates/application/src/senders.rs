@@ -16,30 +16,33 @@ pub async fn top_senders(
     rules: &RuleSet,
     limit: usize,
 ) -> Result<Vec<SenderCount>, MailError> {
+    let emails = mailbox.latest(limit).await?;
+    Ok(count_senders(
+        emails
+            .iter()
+            .map(|email| (email, rules.classify(email).cloned())),
+    ))
+}
+
+/// Du plus fréquent au moins fréquent. Chaque mail arrive avec sa catégorie, s'il en a une.
+pub fn count_senders<'a>(
+    emails: impl IntoIterator<Item = (&'a Email, Option<Category>)>,
+) -> Vec<SenderCount> {
     // Une même adresse peut envoyer sous plusieurs noms : on les compte à part.
-    let mut counts: HashMap<(String, String), usize> = HashMap::new();
-    for email in mailbox.latest(limit).await? {
-        // `entry` insère 0 si la clé est absente, puis on incrémente la valeur en place.
-        *counts
-            .entry((email.sender.to_lowercase(), email.sender_name))
-            .or_default() += 1;
+    let mut counts: HashMap<(String, String), (usize, Option<Category>)> = HashMap::new();
+    for (email, category) in emails {
+        let key = (email.sender.to_lowercase(), email.sender_name.clone());
+        // `entry` insère la valeur si la clé est absente, puis on la modifie en place.
+        counts.entry(key).or_insert((0, category)).0 += 1;
     }
 
     let mut senders: Vec<SenderCount> = counts
         .into_iter()
-        .map(|((sender, sender_name), count)| {
-            let sample = Email {
-                id: String::new(),
-                sender: sender.clone(),
-                sender_name: sender_name.clone(),
-                subject: String::new(),
-            };
-            SenderCount {
-                category: rules.classify(&sample).cloned(),
-                sender,
-                sender_name,
-                count,
-            }
+        .map(|((sender, sender_name), (count, category))| SenderCount {
+            sender,
+            sender_name,
+            count,
+            category,
         })
         .collect();
     senders.sort_by(|a, b| {
@@ -47,7 +50,7 @@ pub async fn top_senders(
             .cmp(&a.count)
             .then_with(|| (&a.sender, &a.sender_name).cmp(&(&b.sender, &b.sender_name)))
     });
-    Ok(senders)
+    senders
 }
 
 #[cfg(test)]

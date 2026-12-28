@@ -24,12 +24,24 @@ const MAX_WIDTH: u16 = 180;
 const MAX_HEIGHT: u16 = 50;
 
 /// Chaque aide : la touche, affichée en gras, puis ce qu'elle fait.
-const HOME_HELP: &[(&str, &str)] = &[("↑↓", "choisir"), ("Entrée", "ouvrir"), ("q", "quitter")];
+const HOME_HELP: &[(&str, &str)] = &[
+    ("↑↓", "choisir"),
+    ("Entrée", "ouvrir"),
+    ("e", "expéditeurs"),
+    ("q", "quitter"),
+];
+const SENDERS_HELP: &[(&str, &str)] = &[
+    ("↑↓", "naviguer"),
+    ("f", "sans règle seulement / tous"),
+    ("Échap", "retour"),
+    ("q", "quitter"),
+];
 const FOLDERS_HELP: &[(&str, &str)] = &[
     ("↑↓ → ←", "naviguer"),
     ("Espace", "cocher"),
     ("s", "trier"),
     ("u", "annuler"),
+    ("e", "expéditeurs"),
     ("Tab", "boîte"),
     ("r", "relire"),
     ("Échap", "accueil"),
@@ -89,8 +101,8 @@ pub fn home(
 
 pub fn loading(frame: &mut Frame, title: &str, done: usize, total: usize, cancellable: bool) {
     let [body, help] = with_help(canvas(frame));
-    // Cinq lignes : le cadre, une marge, la barre, une marge, le cadre.
-    let bar = body.centered(Constraint::Length(100), Constraint::Length(5));
+    // Trois lignes : le cadre, la barre, le cadre.
+    let bar = body.centered(Constraint::Length(100), Constraint::Length(3));
 
     // Le total n'est connu qu'après la connexion et la liste des mails.
     let (ratio, label) = if total == 0 {
@@ -102,7 +114,7 @@ pub fn loading(frame: &mut Frame, title: &str, done: usize, total: usize, cancel
     let gauge = Gauge::default()
         .block(
             Block::bordered()
-                .padding(Padding::symmetric(2, 1))
+                .padding(Padding::horizontal(1))
                 .title(title.to_owned()),
         )
         .gauge_style(Style::new().fg(Color::Yellow))
@@ -185,6 +197,36 @@ pub fn folders(
     if let Some(modal) = app.modal {
         confirm(frame, app, modal);
     }
+}
+
+/// Sans effet si la liste des expéditeurs n'est pas ouverte.
+pub fn senders(frame: &mut Frame, app: &mut App, label: &str) {
+    let [body, help] = with_help(canvas(frame));
+    let Some(view) = &mut app.senders else {
+        return;
+    };
+
+    let lines: Vec<String> = view
+        .visible()
+        .map(|sender| {
+            let category = sender.category.as_ref().map_or("?", |c| c.0.as_str());
+            // `{:<24.24}` : complète à 24 caractères, et coupe au-delà.
+            format!(
+                "{:>5}  {:<24.24}  {:<44.44}  {category}",
+                sender.count,
+                printable(&sender.sender_name),
+                printable(&sender.sender)
+            )
+        })
+        .collect();
+    let shown = if view.unmatched_only {
+        "sans règle"
+    } else {
+        "tous"
+    };
+    let title = format!("{label} : {} expéditeurs ({shown})", lines.len());
+    frame.render_stateful_widget(list(lines, title, true), body, &mut view.cursor);
+    frame.render_widget(Paragraph::new(keys(SENDERS_HELP)), help);
 }
 
 /// Une ligne d'aide, les touches en gras.

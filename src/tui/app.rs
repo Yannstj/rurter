@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
-use application::SortPlan;
-use domain::Email;
+use application::{SenderCount, SortPlan, count_senders};
+use domain::{Category, Email};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::widgets::ListState;
 
@@ -39,6 +39,23 @@ pub enum Action {
     Undo,
 }
 
+/// La liste des expéditeurs, ouverte par-dessus les dossiers.
+pub struct Senders {
+    all: Vec<SenderCount>,
+    pub unmatched_only: bool,
+    pub cursor: ListState,
+    /// Ouverte depuis l'accueil : Échap y retourne.
+    from_home: bool,
+}
+
+impl Senders {
+    pub fn visible(&self) -> impl Iterator<Item = &SenderCount> {
+        self.all
+            .iter()
+            .filter(|sender| !self.unmatched_only || sender.category.is_none())
+    }
+}
+
 /// Ce que l'écran affiche et où se trouve le curseur.
 pub struct App {
     pub account: String,
@@ -52,6 +69,7 @@ pub struct App {
     // `ListState` retient la ligne choisie et le défilement d'une liste.
     pub folders: ListState,
     pub emails: ListState,
+    pub senders: Option<Senders>,
 }
 
 impl App {
@@ -65,7 +83,26 @@ impl App {
             focus: Pane::Folders,
             folders: ListState::default().with_selected(Some(0)),
             emails: ListState::default().with_selected(Some(0)),
+            senders: None,
         }
+    }
+
+    pub fn open_senders(&mut self, from_home: bool) {
+        // La catégorie vient du plan : c'est le dossier où le tri rangerait le mail.
+        let matched = self.plan.groups.iter().flat_map(|group| {
+            let category = Category(destination_name(&group.destination).to_owned());
+            group
+                .emails
+                .iter()
+                .map(move |email| (email, Some(category.clone())))
+        });
+        let unmatched = self.plan.unmatched.iter().map(|email| (email, None));
+        self.senders = Some(Senders {
+            all: count_senders(matched.chain(unmatched)),
+            unmatched_only: false,
+            cursor: ListState::default().with_selected(Some(0)),
+            from_home,
+        });
     }
 
     /// Les dossiers, sans « Sans règle ».
@@ -141,7 +178,11 @@ impl App {
         if let Some(modal) = self.modal {
             return self.answer(modal, key);
         }
+        if self.senders.is_some() {
+            return self.browse_senders(key);
+        }
         match key {
+            KeyCode::Char('e') => self.open_senders(false),
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Tab => return Action::Next,
             KeyCode::BackTab => return Action::Previous,
@@ -159,6 +200,39 @@ impl App {
             KeyCode::Left | KeyCode::Esc => self.focus = Pane::Folders,
             _ => {}
         }
+        Action::Stay
+    }
+
+    /// La liste est en lecture seule : on la parcourt, on la filtre, on la ferme.
+    fn browse_senders(&mut self, key: KeyCode) -> Action {
+        let Some(senders) = &mut self.senders else {
+            return Action::Stay;
+        };
+        let delta = match key {
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Esc | KeyCode::Left => {
+                let from_home = senders.from_home;
+                self.senders = None;
+                return if from_home {
+                    Action::Back
+                } else {
+                    Action::Stay
+                };
+            }
+            KeyCode::Char('f') => {
+                senders.unmatched_only = !senders.unmatched_only;
+                senders.cursor = ListState::default().with_selected(Some(0));
+                return Action::Stay;
+            }
+            KeyCode::Up | KeyCode::Char('k') => -1,
+            KeyCode::Down | KeyCode::Char('j') => 1,
+            KeyCode::PageUp => -PAGE,
+            KeyCode::PageDown => PAGE,
+            _ => return Action::Stay,
+        };
+        let count = senders.visible().count();
+        let current = senders.cursor.selected().unwrap_or(0);
+        senders.cursor.select(Some(moved(current, delta, count)));
         Action::Stay
     }
 
@@ -341,6 +415,20 @@ mod tests {
 
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].emails[0].id, "2");
+    }
+
+    #[tokio::test]
+    async fn senders_can_be_narrowed_to_those_without_a_rule() {
+        let mut app = app().await;
+        app.open_senders(true);
+        let count = |app: &App| app.senders.as_ref().map(|list| list.visible().count());
+        assert_eq!(count(&app), Some(4));
+
+        app.handle(KeyCode::Char('f'));
+        assert_eq!(count(&app), Some(1));
+
+        assert_eq!(app.handle(KeyCode::Esc), Action::Back);
+        assert!(app.senders.is_none());
     }
 
     #[tokio::test]

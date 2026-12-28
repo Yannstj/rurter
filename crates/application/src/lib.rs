@@ -23,7 +23,7 @@ pub use ports::{
     MoveOutcome, StoreError, Target, TokenStore,
 };
 pub use progress::{NoProgress, Progress, Step};
-pub use senders::{SenderCount, top_senders};
+pub use senders::{SenderCount, count_senders, top_senders};
 pub use sort::{Destination, SortError, SortGroup, SortPlan, SortReport, apply_sort, plan_sort};
 pub use token::{Provider, Token};
 pub use undo::{UndoReport, undo_last_sort};
