@@ -161,6 +161,15 @@ impl App {
 
     pub fn restore(&mut self, resume: Resume) {
         self.unchecked = resume.unchecked;
+        // Un mail parti ou sorti de son dossier ne compte plus parmi les décochés.
+        let present: HashSet<&str> = self
+            .plan
+            .groups
+            .iter()
+            .flat_map(|group| &group.emails)
+            .map(|email| email.id.as_str())
+            .collect();
+        self.unchecked.retain(|id| present.contains(id.as_str()));
         if let Some(screen) = resume.screen {
             self.open_senders(screen.from_home);
             if let Some(senders) = &mut self.senders {

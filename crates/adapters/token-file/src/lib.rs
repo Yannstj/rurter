@@ -11,6 +11,12 @@ pub struct FileTokenStore {
     root: PathBuf,
 }
 
+#[derive(Default)]
+pub struct Accounts {
+    pub connected: Vec<Account>,
+    pub unreadable: Vec<StoreError>,
+}
+
 /// Format du fichier, séparé de `Token` pour que le cœur ignore la sérialisation.
 #[derive(Serialize, Deserialize)]
 struct StoredToken {
@@ -27,16 +33,17 @@ impl FileTokenStore {
         Self { root }
     }
 
-    /// Les comptes connectés, par ordre alphabétique.
-    pub fn accounts(&self, user: &UserId) -> Result<Vec<Account>, StoreError> {
+    /// Les comptes connectés, par ordre alphabétique. Une session illisible est signalée à
+    /// part, sans cacher les autres.
+    pub fn accounts(&self, user: &UserId) -> Result<Accounts, StoreError> {
         let directory = self.root.join("tokens").join(user.as_str());
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Accounts::default()),
             Err(error) => return Err(store_error(error)),
         };
 
-        let mut accounts = Vec::new();
+        let mut accounts = Accounts::default();
         for entry in entries {
             let path = entry.map_err(store_error)?.path();
             // Les fichiers `.tmp` d'une écriture interrompue ne sont pas des comptes.
@@ -50,11 +57,18 @@ impl FileTokenStore {
             else {
                 continue;
             };
-            if let Some(provider) = self.provider_of(user, &name)? {
-                accounts.extend(Account::new(name, provider).ok());
+            match self.provider_of(user, &name) {
+                Ok(Some(provider)) => {
+                    accounts.connected.extend(Account::new(name, provider).ok());
+                }
+                Ok(None) => {}
+                Err(StoreError(cause)) => accounts.unreadable.push(StoreError(format!(
+                    "session « {} » illisible, reconnecte ce compte : {cause}",
+                    name.as_str()
+                ))),
             }
         }
-        accounts.sort_by(|a, b| a.name().cmp(b.name()));
+        accounts.connected.sort_by(|a, b| a.name().cmp(b.name()));
         Ok(accounts)
     }
 
@@ -185,19 +199,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = FileTokenStore::new(directory.path().to_owned());
         let user = UserId::local();
-        assert!(store.accounts(&user).unwrap().is_empty());
+        assert!(store.accounts(&user).unwrap().connected.is_empty());
 
         let old = br#"{"access_token":"a","refresh_token":null,"expires_at":null}"#;
         store.write(store.path(&user, "outlook"), old).unwrap();
         store.write(store.path(&user, "gmail"), old).unwrap();
+        store.write(store.path(&user, "abime"), b"").unwrap();
 
-        let names: Vec<String> = store
-            .accounts(&user)
-            .unwrap()
-            .iter()
-            .map(|account| account.name().to_owned())
-            .collect();
+        let accounts = store.accounts(&user).unwrap();
+
+        let names: Vec<&str> = accounts.connected.iter().map(Account::name).collect();
         assert_eq!(names, ["gmail", "outlook"]);
+        assert_eq!(accounts.unreadable.len(), 1);
     }
 
     #[test]

@@ -1,5 +1,6 @@
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -150,13 +151,21 @@ fn save(path: &Path, content: &str) -> Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     // Écrit à côté puis renommé : une coupure en route ne perd pas les règles.
     let temporary = target.with_extension("toml.tmp");
-    fs::write(&temporary, content)
-        .and_then(|()| {
-            if let Ok(metadata) = fs::metadata(&target) {
-                fs::set_permissions(&temporary, metadata.permissions())?;
-            }
-            fs::rename(&temporary, &target)
-        })
+    // Créé lisible par son seul propriétaire, puis ouvert comme le fichier qu'il remplace.
+    // Un nouveau fichier doit rester lisible par le conteneur Docker.
+    let permissions = fs::metadata(&target).map_or_else(
+        |_| Permissions::from_mode(0o644),
+        |found| found.permissions(),
+    );
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|()| fs::set_permissions(&temporary, permissions))
+        .and_then(|()| fs::rename(&temporary, &target))
         // Le temporaire contient les adresses : il ne doit pas traîner.
         .inspect_err(|_| {
             let _ = fs::remove_file(&temporary);

@@ -46,12 +46,15 @@ async fn navigate(
     limit: usize,
     rules: Option<&Path>,
 ) -> Result<()> {
-    let mut accounts = store.accounts(user)?;
+    let found = store.accounts(user)?;
+    let mut accounts = found.connected;
     // Les Gmail ensemble, puis les Outlook. Ce tri garde l'ordre des noms dans chaque groupe.
     accounts.sort_by_key(|account| account.provider().name());
     let labels = Labels::load(&personal_file("labels.toml")?)?;
     let mut cursor = ListState::default().with_selected(Some(0));
-    let mut failure = None;
+    // Affiché en rouge sur l'accueil.
+    let errors: Vec<String> = found.unreadable.iter().map(ToString::to_string).collect();
+    let mut failure = (!errors.is_empty()).then(|| errors.join(" · "));
     // Les boîtes déjà lues pendant cette session : y revenir est immédiat.
     let mut read: HashMap<usize, App> = HashMap::new();
     // Le résultat d'un tri, affiché une fois la boîte relue.
@@ -86,10 +89,9 @@ async fn navigate(
         let label = labels.of(account);
         // `Entry` : la case de cette boîte, à remplir seulement si elle est vide.
         if let Entry::Vacant(slot) = read.entry(index) {
-            let pending = notice.take();
             match loading::load(terminal, store, user, account, &label, limit, rules).await {
                 Ok(Loaded::Ready(mut app)) => {
-                    app.notice = pending;
+                    app.notice = notice.take();
                     // Retiré seulement ici : une lecture abandonnée ne perd pas les cases.
                     if let Some(resumed) = resume.remove(&index) {
                         app.restore(resumed);
@@ -97,13 +99,18 @@ async fn navigate(
                     slot.insert(*app);
                 }
                 Ok(Loaded::Back) => {
+                    // Le résultat d'un tri, avec ses échecs, ne doit pas se perdre.
+                    failure = notice.take().map(|notice| format!("{label} : {notice}"));
                     resume.values_mut().for_each(app::Resume::forget_screen);
                     continue;
                 }
                 Ok(Loaded::Quit) => return Ok(()),
                 // Affichée sur l'accueil : une boîte en panne n'empêche pas d'en ouvrir une autre.
                 Err(error) => {
-                    failure = Some(format!("{label} : {error:#}"));
+                    failure = Some(match notice.take() {
+                        Some(notice) => format!("{label} : {notice} · {error:#}"),
+                        None => format!("{label} : {error:#}"),
+                    });
                     resume.values_mut().for_each(app::Resume::forget_screen);
                     continue;
                 }
@@ -177,6 +184,12 @@ async fn navigate(
                     Ok(done) => {
                         if let Some(app) = read.remove(&index) {
                             resume.insert(index, app.into_resume(Some(done)));
+                        }
+                        // Avec `--rules`, le fichier est partagé : les autres boîtes aussi
+                        // sont à relire.
+                        if rules.is_some() {
+                            let others = read.drain();
+                            resume.extend(others.map(|(i, app)| (i, app.into_resume(None))));
                         }
                     }
                     Err(error) => app.notice = Some(format!("{error:#}")),

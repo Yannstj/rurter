@@ -102,7 +102,8 @@ pub async fn plan_sort(
     })
 }
 
-/// Applique le plan et note chaque déplacement. Un échec n'arrête pas les autres.
+/// Applique le plan et note chaque déplacement. Un déplacement raté n'arrête pas les autres,
+/// mais un déplacement impossible à noter arrête le tri.
 pub async fn apply_sort(
     organizer: &impl MailOrganizer,
     decisions: &impl DecisionStore,
@@ -163,6 +164,8 @@ pub async fn apply_sort(
             };
             if let Err(error) = decisions.record(user, &decision) {
                 report.errors.push(error.into());
+                // Sans historique, `undo` ne retrouverait pas les mails suivants.
+                return report;
             }
         }
     }
@@ -269,6 +272,51 @@ mod tests {
             rule("jeux.fr", "Jeux"),
             rule("pub.fr", "indésirables"),
         ])
+    }
+
+    struct FullDisk;
+
+    impl DecisionStore for FullDisk {
+        fn record(&self, _: &UserId, _: &Decision) -> Result<(), StoreError> {
+            Err(StoreError("disque plein".into()))
+        }
+
+        fn history(&self, _: &UserId, _: &Account, _: usize) -> Result<Vec<Decision>, StoreError> {
+            unreachable!("le tri ne lit pas l'historique")
+        }
+
+        fn last_run(&self, _: &UserId, _: &Account) -> Result<Vec<Decision>, StoreError> {
+            unreachable!("le tri n'annule rien")
+        }
+
+        fn mark_undone(&self, _: &UserId, _: &Decision) -> Result<(), StoreError> {
+            unreachable!("le tri n'annule rien")
+        }
+    }
+
+    #[tokio::test]
+    async fn sorting_stops_when_a_move_cannot_be_recorded() {
+        let organizer = FakeOrganizer::default();
+        let plan = plan_sort(&FakeMailbox, &organizer, &rules(), 10)
+            .await
+            .unwrap();
+
+        let report = apply_sort(
+            &organizer,
+            &FullDisk,
+            &UserId::local(),
+            &Account::default_for(Provider::Outlook),
+            plan,
+            &NoProgress,
+        )
+        .await;
+
+        assert_eq!(report.moved, 1);
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(
+            *organizer.actions.lock().unwrap(),
+            ["c@pub.fr -> indésirables"]
+        );
     }
 
     #[tokio::test]

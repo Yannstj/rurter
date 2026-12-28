@@ -103,12 +103,15 @@ fn readable(period: Duration) -> String {
 async fn sort_all(store: &FileTokenStore, user: &UserId, limit: usize, time: &str) -> Result<bool> {
     // Relus à chaque passage : un compte connecté entre-temps est pris sans redémarrer.
     let accounts = store.accounts(user)?;
-    if accounts.is_empty() {
+    for error in &accounts.unreadable {
+        eprintln!("{time}  {error}");
+    }
+    if accounts.connected.is_empty() {
         bail!("aucun compte connecté, utilise d'abord `login`");
     }
 
     let mut complete = true;
-    for account in &accounts {
+    for account in &accounts.connected {
         let name = account.name();
         let rules = rules_path(None, account)?;
         if !rules.exists() {
