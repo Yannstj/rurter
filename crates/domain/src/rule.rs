@@ -1,6 +1,6 @@
 use crate::{Category, Email};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Matcher {
     Sender(String),
     /// Nom affiché exact : distingue plusieurs éditions envoyées depuis la même adresse.
@@ -51,10 +51,15 @@ impl RuleSet {
 
     /// La première règle qui correspond gagne : l'ordre fait la priorité.
     pub fn classify(&self, email: &Email) -> Option<&Category> {
+        self.find(email).map(|(_, rule)| &rule.category)
+    }
+
+    /// La règle qui l'emporte pour ce mail, et son rang.
+    pub fn find(&self, email: &Email) -> Option<(usize, &Rule)> {
         self.rules
             .iter()
-            .find(|rule| rule.matcher.matches(email))
-            .map(|rule| &rule.category)
+            .enumerate()
+            .find(|(_, rule)| rule.matcher.matches(email))
     }
 }
 

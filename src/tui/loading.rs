@@ -123,7 +123,9 @@ async fn watch<T>(
                     // Lue même si elle ne sert à rien, pour ne pas agir après coup.
                     match next_key()? {
                         Some(KeyCode::Esc) if cancellable => return Ok(Outcome::Back),
-                        Some(KeyCode::Char('q')) if cancellable => return Ok(Outcome::Quit),
+                        Some(KeyCode::Char('q') | KeyCode::Null) if cancellable => {
+                            return Ok(Outcome::Quit);
+                        }
                         _ => {}
                     }
                 }

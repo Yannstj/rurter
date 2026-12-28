@@ -2,6 +2,7 @@ mod actions;
 mod app;
 mod labels;
 mod loading;
+mod rule_form;
 mod view;
 
 use std::collections::HashMap;
@@ -15,10 +16,11 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::widgets::ListState;
 use token_file::FileTokenStore;
 
-use crate::{decision_store, personal_file};
+use crate::{decision_store, personal_file, rules as rules_file, rules_path};
 use app::{Action, App};
 use labels::Labels;
 use loading::Loaded;
+use rule_form::RuleEdit;
 
 /// Sans compte désigné, commence par l'accueil.
 pub async fn run(
@@ -57,6 +59,8 @@ async fn navigate(
     let mut next = opened.and_then(|opened| accounts.iter().position(|a| *a == opened));
     // Demandé depuis l'accueil : ouvrir la boîte directement sur ses expéditeurs.
     let mut senders = false;
+    // Après une nouvelle règle, de quoi retrouver l'écran une fois la boîte relue.
+    let mut resume = None;
 
     loop {
         let index = match next.take() {
@@ -83,9 +87,13 @@ async fn navigate(
         // `Entry` : la case de cette boîte, à remplir seulement si elle est vide.
         if let Entry::Vacant(slot) = read.entry(index) {
             let pending = notice.take();
+            let resumed = resume.take();
             match loading::load(terminal, store, user, account, &label, limit, rules).await {
                 Ok(Loaded::Ready(mut app)) => {
                     app.notice = pending;
+                    if let Some(resumed) = resumed {
+                        app.restore(resumed);
+                    }
                     slot.insert(*app);
                 }
                 Ok(Loaded::Back) => continue,
@@ -136,9 +144,72 @@ async fn navigate(
                 read.remove(&index);
                 next = Some(index);
             }
+            Action::AskRule => {
+                let found = writable_rules(rules, account).and_then(|path| {
+                    let existing = match app.selected_email() {
+                        Some(email) => rules_file::matching(&path, email)?,
+                        None => None,
+                    };
+                    Ok((rules_file::categories(&path)?, existing))
+                });
+                match found {
+                    Ok((folders, existing)) => app.open_rule_form(folders, existing),
+                    Err(error) => app.notice = Some(format!("{error:#}")),
+                }
+                next = Some(index);
+            }
+            Action::WriteRule => {
+                let Some(edit) = app.take_rule_edit() else {
+                    continue;
+                };
+                match writable_rules(rules, account).and_then(|path| write_rule(&path, &edit)) {
+                    // La boîte est relue pour que les mails changent de dossier.
+                    Ok(done) => {
+                        if let Some(app) = read.remove(&index) {
+                            resume = Some(app.into_resume(done));
+                        }
+                    }
+                    Err(error) => app.notice = Some(format!("{error:#}")),
+                }
+                next = Some(index);
+            }
             Action::Back | Action::Stay => {}
         }
     }
+}
+
+/// Le fichier de règles à compléter. Un nouveau fichier va dans `config/` s'il existe :
+/// Docker ne lit que ce dossier.
+fn writable_rules(chosen: Option<&Path>, account: &Account) -> Result<PathBuf> {
+    let path = rules_path(chosen.map(Path::to_owned), account)?;
+    let config = Path::new("config");
+    Ok(match path.file_name() {
+        Some(name) if chosen.is_none() && !path.exists() && config.is_dir() => config.join(name),
+        _ => path,
+    })
+}
+
+/// Écrit la décision du formulaire, et rend le message à afficher.
+fn write_rule(path: &Path, edit: &RuleEdit) -> Result<String> {
+    let done = match edit {
+        RuleEdit::Add { matcher, category } => {
+            rules_file::append(path, matcher, category)?;
+            "ajoutée"
+        }
+        RuleEdit::Move {
+            index,
+            matcher,
+            category,
+        } => {
+            rules_file::change(path, *index, matcher, Some(category))?;
+            "modifiée"
+        }
+        RuleEdit::Remove { index, matcher } => {
+            rules_file::change(path, *index, matcher, None)?;
+            "supprimée"
+        }
+    };
+    Ok(format!("Règle {done} dans {}", path.display()))
 }
 
 /// La boîte choisie sur l'accueil, et ce qu'on veut y voir.
@@ -158,7 +229,7 @@ fn home(
     loop {
         terminal.draw(|frame| view::home(frame, accounts, labels, cursor, failure))?;
         match next_key()? {
-            Some(KeyCode::Char('q') | KeyCode::Esc) => return Ok(None),
+            Some(KeyCode::Char('q') | KeyCode::Esc | KeyCode::Null) => return Ok(None),
             Some(KeyCode::Up | KeyCode::Char('k')) => cursor.select_previous(),
             Some(KeyCode::Down | KeyCode::Char('j')) => cursor.select_next(),
             Some(key @ (KeyCode::Enter | KeyCode::Char('e'))) => {
@@ -208,9 +279,5 @@ fn next_key() -> Result<Option<KeyCode>> {
     // L'écran capte le clavier : Ctrl+C n'arrête plus le programme tout seul.
     let interrupted =
         key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-    Ok(Some(if interrupted {
-        KeyCode::Char('q')
-    } else {
-        key.code
-    }))
+    Ok(Some(if interrupted { KeyCode::Null } else { key.code }))
 }

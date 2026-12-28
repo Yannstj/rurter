@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
 use application::{SenderCount, SortPlan, count_senders};
-use domain::{Category, Email};
+use domain::{Category, Email, Rule};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::widgets::ListState;
 
+use super::rule_form::{RuleEdit, RuleForm, Step};
 use crate::destination_name;
 
 const PAGE: isize = 10;
@@ -37,6 +38,19 @@ pub enum Action {
     AskUndo,
     /// Annuler le dernier tri, confirmation faite.
     Undo,
+    /// Ouvrir le formulaire : il lui faut d'abord les dossiers des règles.
+    AskRule,
+    /// Écrire ce que le formulaire a décidé.
+    WriteRule,
+}
+
+/// Ce qu'on retrouve après avoir relu la boîte pour appliquer une nouvelle règle.
+pub struct Resume {
+    unchecked: HashSet<String>,
+    unmatched_only: bool,
+    cursor: Option<usize>,
+    from_home: bool,
+    notice: String,
 }
 
 /// La liste des expéditeurs, ouverte par-dessus les dossiers.
@@ -54,6 +68,10 @@ impl Senders {
             .iter()
             .filter(|sender| !self.unmatched_only || sender.category.is_none())
     }
+
+    fn selected(&self) -> Option<&SenderCount> {
+        self.visible().nth(self.cursor.selected()?)
+    }
 }
 
 /// Ce que l'écran affiche et où se trouve le curseur.
@@ -70,6 +88,8 @@ pub struct App {
     pub folders: ListState,
     pub emails: ListState,
     pub senders: Option<Senders>,
+    pub rule_form: Option<RuleForm>,
+    rule_edit: Option<RuleEdit>,
 }
 
 impl App {
@@ -84,7 +104,56 @@ impl App {
             folders: ListState::default().with_selected(Some(0)),
             emails: ListState::default().with_selected(Some(0)),
             senders: None,
+            rule_form: None,
+            rule_edit: None,
         }
+    }
+
+    /// Ouvre le formulaire pour l'expéditeur choisi.
+    pub fn open_rule_form(&mut self, folders: Vec<String>, existing: Option<(usize, Rule)>) {
+        if let Some(sender) = self.senders.as_ref().and_then(Senders::selected) {
+            let form = RuleForm::new(&sender.sender, &sender.sender_name, folders, existing);
+            self.rule_form = Some(form);
+        }
+    }
+
+    /// Un mail de l'expéditeur choisi, pour chercher la règle qui le range.
+    pub fn selected_email(&self) -> Option<&Email> {
+        let sender = self.senders.as_ref()?.selected()?;
+        self.plan
+            .groups
+            .iter()
+            .flat_map(|group| &group.emails)
+            .chain(&self.plan.unmatched)
+            .find(|email| {
+                email.sender.to_lowercase() == sender.sender
+                    && email.sender_name == sender.sender_name
+            })
+    }
+
+    pub fn take_rule_edit(&mut self) -> Option<RuleEdit> {
+        self.rule_edit.take()
+    }
+
+    pub fn into_resume(self, notice: String) -> Resume {
+        let senders = self.senders.as_ref();
+        Resume {
+            unmatched_only: senders.is_some_and(|list| list.unmatched_only),
+            cursor: senders.and_then(|list| list.cursor.selected()),
+            from_home: senders.is_some_and(|list| list.from_home),
+            unchecked: self.unchecked,
+            notice,
+        }
+    }
+
+    pub fn restore(&mut self, resume: Resume) {
+        self.unchecked = resume.unchecked;
+        self.open_senders(resume.from_home);
+        if let Some(senders) = &mut self.senders {
+            senders.unmatched_only = resume.unmatched_only;
+            senders.cursor.select(resume.cursor);
+        }
+        self.notice = Some(resume.notice);
     }
 
     pub fn open_senders(&mut self, from_home: bool) {
@@ -175,8 +244,15 @@ impl App {
 
     pub fn handle(&mut self, key: KeyCode) -> Action {
         self.notice = None;
+        // Ctrl+C quitte partout, même quand les lettres s'écrivent dans le formulaire.
+        if key == KeyCode::Null {
+            return Action::Quit;
+        }
         if let Some(modal) = self.modal {
             return self.answer(modal, key);
+        }
+        if self.rule_form.is_some() {
+            return self.fill_rule(key);
         }
         if self.senders.is_some() {
             return self.browse_senders(key);
@@ -203,7 +279,24 @@ impl App {
         Action::Stay
     }
 
-    /// La liste est en lecture seule : on la parcourt, on la filtre, on la ferme.
+    fn fill_rule(&mut self, key: KeyCode) -> Action {
+        let Some(form) = &mut self.rule_form else {
+            return Action::Stay;
+        };
+        match form.handle(key) {
+            Step::Open => Action::Stay,
+            Step::Cancel => {
+                self.rule_form = None;
+                Action::Stay
+            }
+            Step::Confirm(edit) => {
+                self.rule_form = None;
+                self.rule_edit = Some(edit);
+                Action::WriteRule
+            }
+        }
+    }
+
     fn browse_senders(&mut self, key: KeyCode) -> Action {
         let Some(senders) = &mut self.senders else {
             return Action::Stay;
@@ -224,6 +317,7 @@ impl App {
                 senders.cursor = ListState::default().with_selected(Some(0));
                 return Action::Stay;
             }
+            KeyCode::Enter if senders.selected().is_some() => return Action::AskRule,
             KeyCode::Up | KeyCode::Char('k') => -1,
             KeyCode::Down | KeyCode::Char('j') => 1,
             KeyCode::PageUp => -PAGE,

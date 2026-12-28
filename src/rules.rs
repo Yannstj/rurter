@@ -2,22 +2,26 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-use domain::{Category, Matcher, Rule, RuleSet};
-use serde::Deserialize;
+use anyhow::{Context, Result, bail, ensure};
+use domain::{Category, Email, Matcher, Rule, RuleSet};
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct RulesFile {
     #[serde(default, rename = "rule")]
     rules: Vec<RuleEntry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RuleEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
     sender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sender_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     domain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     subject_contains: Option<String>,
     category: String,
 }
@@ -32,6 +36,137 @@ pub fn load(path: &Path) -> Result<RuleSet> {
         Err(error) => return Err(error).context("lecture des règles impossible"),
     };
     parse(&content).with_context(|| format!("{} invalide", path.display()))
+}
+
+/// Les dossiers cités par les règles, plus le courrier indésirable.
+pub fn categories(path: &Path) -> Result<Vec<String>> {
+    let file: RulesFile =
+        toml::from_str(&read(path)?).with_context(|| format!("{} invalide", path.display()))?;
+    let mut categories: Vec<String> = file.rules.into_iter().map(|rule| rule.category).collect();
+    categories.push("Indésirables".to_owned());
+    categories.sort_by_key(|category| category.to_lowercase());
+    categories.dedup_by_key(|category| category.to_lowercase());
+    Ok(categories)
+}
+
+/// Ajoute une règle à la fin du fichier, sans réécrire le reste : les commentaires restent.
+pub fn append(path: &Path, matcher: &Matcher, category: &str) -> Result<()> {
+    let content = with_rule(&read(path)?, matcher, category)
+        .with_context(|| format!("{} invalide", path.display()))?;
+    save(path, &content)
+}
+
+/// La règle qui range ce mail, et son rang dans le fichier.
+pub fn matching(path: &Path, email: &Email) -> Result<Option<(usize, Rule)>> {
+    let rules = parse(&read(path)?).with_context(|| format!("{} invalide", path.display()))?;
+    Ok(rules.find(email).map(|(index, rule)| (index, rule.clone())))
+}
+
+/// Change le dossier d'une règle, ou la supprime quand `category` vaut `None`.
+pub fn change(path: &Path, index: usize, matcher: &Matcher, category: Option<&str>) -> Result<()> {
+    let content = with_change(&read(path)?, index, matcher, category)
+        .with_context(|| format!("{} non modifié", path.display()))?;
+    save(path, &content)
+}
+
+fn with_change(
+    content: &str,
+    index: usize,
+    matcher: &Matcher,
+    category: Option<&str>,
+) -> Result<String> {
+    let mut expected = toml::from_str::<RulesFile>(content)?.rules;
+    // Le fichier a pu être modifié à la main depuis l'ouverture du formulaire.
+    let unchanged = expected
+        .get(index)
+        .is_some_and(|entry| to_rule(entry.clone()).is_ok_and(|rule| rule.matcher == *matcher));
+    ensure!(unchanged, "les règles ont changé, relis la boîte avec r");
+
+    // On retouche le texte, ligne par ligne, pour garder les commentaires.
+    let mut lines: Vec<&str> = content.lines().collect();
+    let headers: Vec<usize> = (0..lines.len())
+        .filter(|&line| lines[line].trim_start().starts_with("[[rule]]"))
+        .collect();
+    ensure!(
+        headers.len() == expected.len(),
+        "format non pris en charge, modifie le fichier à la main"
+    );
+    let start = headers[index];
+    let mut end = headers.get(index + 1).copied().unwrap_or(lines.len());
+    // Les commentaires qui précèdent la règle suivante restent avec elle.
+    while end > start + 1 && matches!(lines[end - 1].trim().chars().next(), None | Some('#')) {
+        end -= 1;
+    }
+
+    let written;
+    if let Some(category) = category {
+        written = toml::to_string(&RuleEntry {
+            category: category.to_owned(),
+            ..RuleEntry::default()
+        })?;
+        let line = (start..end)
+            .find(|&line| lines[line].trim_start().starts_with("category"))
+            .context("ligne `category` introuvable")?;
+        lines[line] = written.trim_end();
+        expected[index].category = category.to_owned();
+    } else {
+        // La ligne vide qui séparait cette règle de la suivante part avec elle.
+        if lines.get(end).is_some_and(|line| line.trim().is_empty()) {
+            end += 1;
+        }
+        lines.drain(start..end);
+        expected.remove(index);
+    }
+
+    let result = format!("{}\n", lines.join("\n").trim_end());
+    // Seule la règle visée doit avoir changé.
+    ensure!(
+        toml::from_str::<RulesFile>(&result)?.rules == expected,
+        "format non pris en charge, modifie le fichier à la main"
+    );
+    Ok(result)
+}
+
+fn save(path: &Path, content: &str) -> Result<()> {
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    // Écrit à côté puis renommé : une coupure en route ne perd pas les règles.
+    let temporary = path.with_extension("toml.tmp");
+    fs::write(&temporary, content)
+        .and_then(|()| fs::rename(&temporary, path))
+        .with_context(|| format!("écriture de {} impossible", path.display()))
+}
+
+/// Un fichier absent se lit comme un fichier vide.
+fn read(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error).context("lecture des règles impossible"),
+    }
+}
+
+fn with_rule(content: &str, matcher: &Matcher, category: &str) -> Result<String> {
+    let mut entry = RuleEntry {
+        category: category.to_owned(),
+        ..RuleEntry::default()
+    };
+    match matcher {
+        Matcher::Sender(address) => entry.sender = Some(address.clone()),
+        Matcher::SenderName(name) => entry.sender_name = Some(name.clone()),
+        Matcher::Domain(domain) => entry.domain = Some(domain.clone()),
+        Matcher::SubjectContains(keyword) => entry.subject_contains = Some(keyword.clone()),
+    }
+    // `toml` échappe les guillemets : un nom d'expéditeur vient de l'extérieur.
+    let block = toml::to_string(&RulesFile { rules: vec![entry] })?;
+
+    let kept = content.trim_end();
+    let separator = if kept.is_empty() { "" } else { "\n\n" };
+    let result = format!("{kept}{separator}{block}");
+    // Relu avant d'écrire : mieux vaut refuser que casser le fichier.
+    parse(&result)?;
+    Ok(result)
 }
 
 fn parse(content: &str) -> Result<RuleSet> {
@@ -70,6 +205,34 @@ mod tests {
     #[test]
     fn reads_rules() {
         assert!(parse("[[rule]]\ndomain = \"sncf.fr\"\ncategory = \"Voyage\"").is_ok());
+    }
+
+    #[test]
+    fn a_new_rule_keeps_the_rest_of_the_file() {
+        let content = "# Mes voyages\n[[rule]]\ndomain = \"sncf.fr\"\ncategory = \"Voyage\"\n";
+        let matcher = Matcher::SenderName("Le \"Mag\"".into());
+
+        let result = with_rule(content, &matcher, "Veille").unwrap();
+
+        assert!(result.starts_with(content));
+        assert!(parse(&result).is_ok());
+    }
+
+    #[test]
+    fn changes_or_removes_only_the_chosen_rule() {
+        let content = "# Voyages\n[[rule]]\ndomain = \"a.fr\"\ncategory = \"A\"\n\n\
+                       # Jeux\n[[rule]]\ndomain = \"b.fr\"\ncategory = \"B\"\n";
+        let matcher = Matcher::Domain("a.fr".into());
+
+        let moved = with_change(content, 0, &matcher, Some("C")).unwrap();
+        let removed = with_change(content, 0, &matcher, None).unwrap();
+
+        assert_eq!(moved, content.replace("\"A\"", "\"C\""));
+        assert_eq!(
+            removed,
+            "# Voyages\n# Jeux\n[[rule]]\ndomain = \"b.fr\"\ncategory = \"B\"\n"
+        );
+        assert!(with_change(content, 1, &matcher, None).is_err());
     }
 
     #[test]

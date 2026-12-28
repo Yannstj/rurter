@@ -79,7 +79,7 @@ For Docker, sign in with `just docker-login --mailbox gmail`.
 | `sort` | Creates the folders and moves the emails, **without asking** | Yes |
 | `watch` | Runs `sort` again and again, every 24 hours | Yes |
 
-Without any command, `cargo run` opens a full-screen interface to pick a connected mailbox and browse what a sort would do. Nothing moves until you confirm: `Space` unchecks an email or a folder, `s` sorts, `u` undoes the last sort, `e` lists the senders, and `f` then keeps only those without a rule. To show your own names there, write them in `labels.toml`, next to the rules, one per account: `news = "Newsletters"`.
+Without any command, `cargo run` opens a full-screen interface to pick a connected mailbox and browse what a sort would do. Nothing moves until you confirm: `Space` unchecks an email or a folder, `s` sorts, `u` undoes the last sort, `e` lists the senders, and `f` then keeps only those without a rule. `Enter` on one of them creates a rule: pick or type a folder, `Tab` chooses between the address, the whole domain and the display name. The rule is added at the end of the rules file. On a sender that already has one, `Enter` changes its folder, or removes it after `Tab`. To show your own names there, write them in `labels.toml`, next to the rules, one per account: `news = "Newsletters"`.
 
 Run each one with `cargo run -- <command>`. Use `--help` to see its options, such as `--limit` for the number of emails read.
 

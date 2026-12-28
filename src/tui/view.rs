@@ -1,4 +1,5 @@
 use application::{Account, Provider};
+use domain::Matcher;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -9,6 +10,7 @@ use ratatui::widgets::{
 
 use super::app::{App, Modal, Pane};
 use super::labels::Labels;
+use super::rule_form::RuleForm;
 use crate::printable;
 
 const BANNER: &str = r"
@@ -32,6 +34,7 @@ const HOME_HELP: &[(&str, &str)] = &[
 ];
 const SENDERS_HELP: &[(&str, &str)] = &[
     ("↑↓", "naviguer"),
+    ("Entrée", "règle"),
     ("f", "sans règle seulement / tous"),
     ("Échap", "retour"),
     ("q", "quitter"),
@@ -50,6 +53,18 @@ const FOLDERS_HELP: &[(&str, &str)] = &[
 ];
 const LOADING_HELP: &[(&str, &str)] = &[("Échap", "accueil"), ("q", "quitter")];
 const CONFIRM_HELP: &[(&str, &str)] = &[("Entrée", "confirmer"), ("Échap", "annuler")];
+const EDIT_RULE_HELP: &[(&str, &str)] = &[
+    ("↑↓", "dossier"),
+    ("Tab", "supprimer / changer"),
+    ("Entrée", "valider"),
+    ("Échap", "annuler"),
+];
+const RULE_HELP: &[(&str, &str)] = &[
+    ("↑↓", "dossier"),
+    ("Tab", "portée"),
+    ("Entrée", "créer"),
+    ("Échap", "annuler"),
+];
 
 pub fn home(
     frame: &mut Frame,
@@ -226,7 +241,77 @@ pub fn senders(frame: &mut Frame, app: &mut App, label: &str) {
     };
     let title = format!("{label} : {} expéditeurs ({shown})", lines.len());
     frame.render_stateful_widget(list(lines, title, true), body, &mut view.cursor);
-    frame.render_widget(Paragraph::new(keys(SENDERS_HELP)), help);
+    match &app.notice {
+        Some(notice) => {
+            let style = Style::new().fg(Color::Yellow);
+            frame.render_widget(Paragraph::new(printable(notice)).style(style), help);
+        }
+        None => frame.render_widget(Paragraph::new(keys(SENDERS_HELP)), help),
+    }
+    if let Some(form) = &mut app.rule_form {
+        rule(frame, form);
+    }
+}
+
+/// Le formulaire d'une nouvelle règle, par-dessus les expéditeurs.
+fn rule(frame: &mut Frame, form: &mut RuleForm) {
+    let area = frame
+        .area()
+        .centered(Constraint::Length(76), Constraint::Length(18));
+    let (title, help) = match form.existing {
+        None => (" Nouvelle règle ", RULE_HELP),
+        Some(_) => (" Modifier la règle ", EDIT_RULE_HELP),
+    };
+    let block = Block::bordered()
+        .title(title)
+        .title_bottom(keys(help))
+        .padding(Padding::horizontal(1))
+        .border_style(Style::new().fg(Color::Yellow));
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let [summary, folders] =
+        Layout::vertical([Constraint::Length(5), Constraint::Min(0)]).areas(inner);
+
+    let scope = match form.matcher() {
+        Matcher::Sender(address) => format!("l'adresse {address}"),
+        Matcher::Domain(domain) => format!("tout le domaine {domain}"),
+        Matcher::SenderName(name) => format!("le nom « {name} »"),
+        Matcher::SubjectContains(keyword) => format!("l'objet « {keyword} »"),
+    };
+    // Le `_` tient lieu de curseur.
+    let [current, field] = match &form.existing {
+        None => [
+            String::new(),
+            format!("Dossier (tape un nouveau nom) : {}_", form.input),
+        ],
+        Some((_, rule)) => [
+            format!("Dossier actuel : {}", rule.category.0),
+            if form.remove {
+                "Supprimer cette règle ? Entrée confirme.".to_owned()
+            } else {
+                format!("Nouveau dossier : {}_", form.input)
+            },
+        ],
+    };
+    let lines = [
+        format!("{} <{}>", form.name, form.address),
+        format!("Pour : {scope}"),
+        current,
+        field,
+    ];
+    let text: Vec<Line> = lines
+        .iter()
+        .map(|line| Line::raw(printable(line)))
+        .collect();
+    frame.render_widget(Paragraph::new(text), summary);
+
+    let known = list(
+        form.folders.iter().map(|folder| printable(folder)),
+        "ou choisis un dossier existant avec ↑↓".to_owned(),
+        false,
+    );
+    frame.render_stateful_widget(known, folders, &mut form.choice);
 }
 
 /// Une ligne d'aide, les touches en gras.
